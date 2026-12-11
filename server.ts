@@ -15,6 +15,18 @@ import {
   type DocumentReviewCandidate,
 } from './src/utils/submissionValidation.ts';
 import type { DocumentCategory, UserRole } from './src/types/qr.ts';
+import {
+  ServerAccountStore,
+  type LegacyImportCandidate,
+} from './src/server/accountStore.ts';
+import {
+  clearSessionCookie,
+  getClientIp,
+  requireAdminQrSession,
+  requireAuthenticatedSession,
+  setNoStoreSecurityHeaders,
+  setSessionCookie,
+} from './src/server/httpAuth.ts';
 
 const VALID_ROLES = new Set<UserRole>(['admin_qr', 'kanit', 'kadep', 'kadiv', 'direktur']);
 const VALID_CATEGORIES = new Set<DocumentCategory>([
@@ -117,7 +129,15 @@ interface CompactDoc {
 
 async function createServer() {
   const app = express();
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '18mb' }));
+
+  const accountStore = new ServerAccountStore({
+    accountsFilePath: path.join(path.resolve(__dirname, 'data'), 'sikendi-accounts.json'),
+    isReadOnlyRuntime: process.env.VERCEL === '1',
+    getGasWebAppUrl: () => readPersistedSyncConfig().webAppUrl,
+    getGasSyncSecret: () => (process.env.GAS_SYNC_SECRET ?? '').trim(),
+  });
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true });
@@ -131,6 +151,183 @@ async function createServer() {
       utcIso: now.toISOString(),
       epochMs: now.getTime(),
       timeZone: 'Asia/Jakarta',
+    });
+  });
+
+  app.post('/api/auth/login', async (req, res) => {
+    setNoStoreSecurityHeaders(res);
+    const result = await accountStore.authenticate({
+      email: req.body?.email,
+      password: req.body?.password,
+      selectedRole: req.body?.selectedRole,
+      clientKey: getClientIp(req),
+    });
+    if (!result.ok) {
+      return res.status(result.status).json({
+        ok: false,
+        errorCode: result.errorCode,
+        error: result.error,
+      });
+    }
+    setSessionCookie(req, res, result.token);
+    return res.status(200).json({
+      ok: true,
+      user: result.user,
+      token: result.token,
+      storage: result.storage,
+    });
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    setNoStoreSecurityHeaders(res);
+    clearSessionCookie(req, res);
+    return res.json({ ok: true });
+  });
+
+  app.get('/api/auth/me', async (req, res) => {
+    setNoStoreSecurityHeaders(res);
+    const claims = await requireAuthenticatedSession(req, res, accountStore);
+    if (!claims) return;
+    const user = await accountStore.getPublicAccountById(claims.sub, false);
+    if (!user) {
+      return res.status(401).json({
+        ok: false,
+        errorCode: 'UNAUTHORIZED',
+        error: 'Akun tidak ditemukan.',
+      });
+    }
+    return res.json({
+      ok: true,
+      user,
+      token: claims.rawToken,
+      storage: accountStore.getStorageStatus(),
+    });
+  });
+
+  app.get('/api/accounts', async (req, res) => {
+    setNoStoreSecurityHeaders(res);
+    const claims = await requireAdminQrSession(req, res, accountStore);
+    if (!claims) return;
+    const accounts = await accountStore.listPublicAccounts(true);
+    return res.json({
+      ok: true,
+      accounts,
+      storage: accountStore.getStorageStatus(),
+    });
+  });
+
+  app.post('/api/accounts', async (req, res) => {
+    setNoStoreSecurityHeaders(res);
+    const claims = await requireAdminQrSession(req, res, accountStore);
+    if (!claims) return;
+    const result = await accountStore.createAccount({
+      name: req.body?.name,
+      email: req.body?.email,
+      password: req.body?.password,
+      role: req.body?.role,
+      positionLevel: req.body?.positionLevel,
+      title: req.body?.title,
+      unit: req.body?.unit,
+      managedUnits: req.body?.managedUnits,
+      createdAt: req.body?.createdAt,
+    });
+    if (!result.ok) {
+      return res.status(result.status).json({
+        ok: false,
+        errorCode: result.errorCode,
+        error: result.error,
+      });
+    }
+    return res.status(201).json({
+      ok: true,
+      user: result.user,
+      accounts: result.accounts,
+      storage: result.storage,
+    });
+  });
+
+  app.patch('/api/accounts/:id', async (req, res) => {
+    setNoStoreSecurityHeaders(res);
+    const claims = await requireAdminQrSession(req, res, accountStore);
+    if (!claims) return;
+    const targetId = typeof req.params.id === 'string' ? req.params.id.trim().slice(0, 80) : '';
+    const result = await accountStore.updateAccount(targetId, claims.sub, {
+      name: req.body?.name,
+      email: req.body?.email,
+      role: req.body?.role,
+      positionLevel: req.body?.positionLevel,
+      title: req.body?.title,
+      unit: req.body?.unit,
+      managedUnits: req.body?.managedUnits,
+      active: req.body?.active,
+    });
+    if (!result.ok) {
+      return res.status(result.status).json({
+        ok: false,
+        errorCode: result.errorCode,
+        error: result.error,
+      });
+    }
+    return res.json({
+      ok: true,
+      user: result.user,
+      accounts: result.accounts,
+      storage: result.storage,
+    });
+  });
+
+  app.post('/api/accounts/:id/reset-password', async (req, res) => {
+    setNoStoreSecurityHeaders(res);
+    const claims = await requireAdminQrSession(req, res, accountStore);
+    if (!claims) return;
+    const targetId = typeof req.params.id === 'string' ? req.params.id.trim().slice(0, 80) : '';
+    const result = await accountStore.resetPassword(targetId, req.body?.newPassword);
+    if (!result.ok) {
+      return res.status(result.status).json({
+        ok: false,
+        errorCode: result.errorCode,
+        error: result.error,
+      });
+    }
+    return res.json({ ok: true, user: result.user, storage: result.storage });
+  });
+
+  app.delete('/api/accounts/:id', async (req, res) => {
+    setNoStoreSecurityHeaders(res);
+    const claims = await requireAdminQrSession(req, res, accountStore);
+    if (!claims) return;
+    const targetId = typeof req.params.id === 'string' ? req.params.id.trim().slice(0, 80) : '';
+    const result = await accountStore.deleteAccount(targetId, claims.sub);
+    if (!result.ok) {
+      return res.status(result.status).json({
+        ok: false,
+        errorCode: result.errorCode,
+        error: result.error,
+      });
+    }
+    return res.json({ ok: true, accounts: result.accounts, storage: result.storage });
+  });
+
+  app.post('/api/accounts/import-local', async (req, res) => {
+    setNoStoreSecurityHeaders(res);
+    const claims = await requireAdminQrSession(req, res, accountStore);
+    if (!claims) return;
+    const rawList = Array.isArray(req.body?.accounts)
+      ? (req.body.accounts as LegacyImportCandidate[])
+      : [];
+    const result = await accountStore.importLegacyAccounts(rawList);
+    if (!result.ok) {
+      return res.status(result.status).json({
+        ok: false,
+        errorCode: result.errorCode,
+        error: result.error,
+      });
+    }
+    return res.json({
+      ok: true,
+      importedCount: result.importedCount,
+      accounts: result.accounts,
+      storage: result.storage,
     });
   });
 

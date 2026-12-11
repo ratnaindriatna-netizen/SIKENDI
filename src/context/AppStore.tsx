@@ -1,4 +1,19 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { onAuthStateChanged } from 'firebase/auth';
+import {
+  auth,
+  deleteFirestoreAccount,
+  listFirestoreAccounts,
+  listFirestoreDocuments,
+  listFirestoreUnits,
+  resolveFirebasePortalIdentity,
+  sanitizeFirestoreId,
+  saveFirestoreAccount,
+  saveFirestoreDocumentMetadata,
+  saveFirestoreUnit,
+  signInWithFirebaseGoogle,
+  signOutFirebase,
+} from '../firebase';
 import type {
   AccreditationItem,
   AuditActionType,
@@ -279,7 +294,9 @@ interface AppStoreValue {
     email: string,
     password: string,
     selectedRole: UserRole
-  ) => { ok: boolean; error?: string };
+  ) => Promise<{ ok: boolean; error?: string }>;
+  loginWithGoogle: () => Promise<{ ok: boolean; error?: string }>;
+  isFirebaseAuthenticated: boolean;
   logout: () => void;
 
   createDocument: (input: CreateDocumentInput) => { ok: boolean; doc?: HospitalDocument; error?: string };
@@ -552,7 +569,16 @@ interface AppStoreValue {
   updateTraining: (trainingId: string, patch: Partial<Omit<QrTraining, 'id'>>) => void;
   toggleTrainingStatus: (trainingId: string) => void;
   deleteTraining: (trainingId: string) => void;
-  createUserAccount: (input: Omit<UserAccount, 'id' | 'createdAt' | 'active'>) => { ok: boolean; error?: string };
+  accountStorageStatus: {
+    mode: 'firebase' | 'kv' | 'gas' | 'local' | 'unconfigured';
+    cloudSynced: boolean;
+    label: string;
+    detail?: string;
+  } | null;
+  refreshAccountsFromServer: () => Promise<{ ok: boolean; error?: string }>;
+  createUserAccount: (
+    input: Omit<UserAccount, 'id' | 'createdAt' | 'active'>
+  ) => Promise<{ ok: boolean; error?: string }>;
   updateUserAccount: (
     userId: string,
     patch: {
@@ -564,10 +590,13 @@ interface AppStoreValue {
       unit: HospitalUnit;
       managedUnits?: HospitalUnit[];
     }
-  ) => { ok: boolean; error?: string };
-  resetUserPassword: (userId: string, newPassword: string) => { ok: boolean; error?: string };
-  deleteUserAccount: (userId: string) => { ok: boolean; error?: string };
-  toggleUserActive: (userId: string) => void;
+  ) => Promise<{ ok: boolean; error?: string }>;
+  resetUserPassword: (
+    userId: string,
+    newPassword: string
+  ) => Promise<{ ok: boolean; error?: string }>;
+  deleteUserAccount: (userId: string) => Promise<{ ok: boolean; error?: string }>;
+  toggleUserActive: (userId: string) => Promise<{ ok: boolean; error?: string }>;
   sendReminderEmail: (input: {
     docId: string;
     recipientEmail: string;
@@ -837,6 +866,14 @@ function stripLargeBase64ForStorage(state: PersistedState): PersistedState {
 
 export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [state, setState] = useState<PersistedState>(() => loadInitialState());
+  const authTokenRef = useRef<string | null>(null);
+  const usersSnapshotRef = useRef<UserAccount[]>(state.users);
+  usersSnapshotRef.current = state.users;
+  const [accountStorageStatus, setAccountStorageStatus] = useState<
+    AppStoreValue['accountStorageStatus']
+  >(null);
+  const [isFirebaseAuthenticated, setIsFirebaseAuthenticated] = useState(false);
+  const firebaseAdminRef = useRef(false);
   const [officialCcAsset, setOfficialCcAsset] = useState<LoadedOfficialCcAsset | null>(null);
   const [officialUcAsset, setOfficialUcAsset] = useState<LoadedOfficialCcAsset | null>(null);
 
@@ -1076,43 +1113,487 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }));
   }, []);
 
-  const loginWithCredentials = useCallback(
-    (email: string, password: string, selectedRole: UserRole) => {
+  const buildAuthHeaders = useCallback((includeJson = false, explicitToken?: string | null): Record<string, string> => {
+    const headers: Record<string, string> = {
+      'X-Requested-With': 'XMLHttpRequest',
+    };
+    if (includeJson) {
+      headers['Content-Type'] = 'application/json';
+    }
+    const token = explicitToken ?? authTokenRef.current;
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+    return headers;
+  }, []);
+
+  const syncAdminAccountsFromServer = useCallback(
+    async (
+      token: string | null,
+      localUsersSnapshot: UserAccount[]
+    ): Promise<{ ok: boolean; error?: string }> => {
+      try {
+        const legacyCandidates = localUsersSnapshot
+          .filter(
+            (u) =>
+              typeof u.passwordHash === 'string' &&
+              u.passwordHash.startsWith('mhkn_s1$') &&
+              typeof u.passwordSalt === 'string' &&
+              u.passwordSalt.length >= 8
+          )
+          .map((u) => ({
+            id: u.id,
+            name: u.name,
+            email: u.email,
+            role: u.role,
+            positionLevel: u.positionLevel,
+            title: u.title,
+            unit: u.unit,
+            managedUnits: u.managedUnits,
+            active: u.active,
+            createdAt: u.createdAt,
+            passwordHash: u.passwordHash!,
+            passwordSalt: u.passwordSalt!,
+          }));
+
+        if (legacyCandidates.length > 0) {
+          const importRes = await fetch('/api/accounts/import-local', {
+            method: 'POST',
+            credentials: 'include',
+            headers: buildAuthHeaders(true, token),
+            body: JSON.stringify({ accounts: legacyCandidates }),
+          });
+          const importData = (await importRes.json().catch(() => null)) as {
+            ok?: boolean;
+            accounts?: UserAccount[];
+            storage?: AppStoreValue['accountStorageStatus'];
+            error?: string;
+          } | null;
+          if (importData?.storage) {
+            setAccountStorageStatus(importData.storage);
+          }
+          if (importRes.ok && importData?.ok && Array.isArray(importData.accounts)) {
+            setState((prev) => ({
+              ...prev,
+              users: importData.accounts!,
+            }));
+            return { ok: true };
+          }
+        }
+
+        const listRes = await fetch('/api/accounts', {
+          cache: 'no-store',
+          credentials: 'include',
+          headers: buildAuthHeaders(false, token),
+        });
+        const listData = (await listRes.json().catch(() => null)) as {
+          ok?: boolean;
+          accounts?: UserAccount[];
+          storage?: AppStoreValue['accountStorageStatus'];
+          error?: string;
+        } | null;
+        if (listData?.storage) {
+          setAccountStorageStatus(listData.storage);
+        }
+        if (listRes.ok && listData?.ok && Array.isArray(listData.accounts)) {
+          setState((prev) => ({
+            ...prev,
+            users: listData.accounts!,
+          }));
+          return { ok: true };
+        }
+        return { ok: false, error: listData?.error || 'Gagal memuat daftar akun dari server.' };
+      } catch {
+        return { ok: false, error: 'Gagal menghubungi server untuk sinkronisasi daftar akun.' };
+      }
+    },
+    [buildAuthHeaders]
+  );
+
+  const hydrateFromFirestore = useCallback(async (isAdminUser: boolean) => {
+    if (!auth.currentUser) return;
+    try {
+      if (isAdminUser) {
+        const fbAccounts = await listFirestoreAccounts();
+        if (fbAccounts.length > 0) {
+          setState((prev) => {
+            const byEmail = new Map<string, UserAccount>();
+            for (const acc of fbAccounts) {
+              byEmail.set(acc.email.toLowerCase(), acc);
+            }
+            // Keep seed/existing non-conflicting entries if Firestore only has newly created accounts
+            for (const existing of prev.users) {
+              const key = existing.email.toLowerCase();
+              if (!byEmail.has(key)) {
+                byEmail.set(key, existing);
+              }
+            }
+            return {
+              ...prev,
+              users: Array.from(byEmail.values()),
+            };
+          });
+        }
+        setAccountStorageStatus({
+          mode: 'firebase',
+          cloudSynced: true,
+          label: 'Sinkronisasi Cloud Aktif (Firebase Firestore)',
+          detail: 'Semua akun tersimpan terpusat di Firebase Firestore dan langsung sinkron di seluruh PC & Vercel.',
+        });
+      }
+
+      const [fbUnits, fbDocs] = await Promise.all([
+        listFirestoreUnits(isAdminUser).catch(() => []),
+        listFirestoreDocuments(isAdminUser).catch(() => []),
+      ]);
+
+      if (fbUnits.length > 0 || fbDocs.length > 0) {
+        setState((prev) => {
+          let nextUnits = prev.masterUnits;
+          if (fbUnits.length > 0) {
+            const unitMap = new Map(prev.masterUnits.map((u) => [u.name.toLowerCase(), u]));
+            for (const u of fbUnits) {
+              unitMap.set(u.name.toLowerCase(), u);
+            }
+            nextUnits = Array.from(unitMap.values());
+          }
+          let nextDocs = prev.documents;
+          if (fbDocs.length > 0) {
+            const docMap = new Map(prev.documents.map((d) => [d.id, d]));
+            for (const partial of fbDocs) {
+              if (!partial.id) continue;
+              const existing = docMap.get(partial.id);
+              if (existing) {
+                docMap.set(partial.id, { ...existing, ...partial });
+              }
+            }
+            nextDocs = Array.from(docMap.values());
+          }
+          return {
+            ...prev,
+            masterUnits: nextUnits,
+            documents: nextDocs,
+          };
+        });
+      }
+    } catch {
+      // Errors are logged by handleFirestoreError; avoid breaking active UI session
+    }
+  }, []);
+
+  const refreshAccountsFromServer = useCallback(async () => {
+    if (auth.currentUser && firebaseAdminRef.current) {
+      await hydrateFromFirestore(true);
+      return { ok: true };
+    }
+    return syncAdminAccountsFromServer(authTokenRef.current, usersSnapshotRef.current);
+  }, [hydrateFromFirestore, syncAdminAccountsFromServer]);
+
+  // Listen to Firebase Auth state changes for cross-PC Google Sign-In persistence
+  useEffect(() => {
+    let active = true;
+    const unsubscribe = onAuthStateChanged(auth, (fbUser) => {
+      if (!active) return;
+      if (!fbUser) {
+        setIsFirebaseAuthenticated(false);
+        firebaseAdminRef.current = false;
+        return;
+      }
+      setIsFirebaseAuthenticated(true);
+      void resolveFirebasePortalIdentity(fbUser)
+        .then((res) => {
+          if (!active || !res.ok || !res.user) return;
+          const resolvedUser = res.user;
+          firebaseAdminRef.current = Boolean(res.isAdmin);
+          setState((prev) => {
+            const exists = prev.users.some(
+              (u) =>
+                u.id === resolvedUser.id ||
+                u.email.toLowerCase() === resolvedUser.email.toLowerCase()
+            );
+            const mergedUsers = exists
+              ? prev.users.map((u) =>
+                  u.id === resolvedUser.id ||
+                  u.email.toLowerCase() === resolvedUser.email.toLowerCase()
+                    ? { ...u, ...resolvedUser, password: '' }
+                    : u
+                )
+              : [resolvedUser, ...prev.users];
+            return {
+              ...prev,
+              users: mergedUsers,
+              activeUserId: resolvedUser.id,
+            };
+          });
+          void hydrateFromFirestore(Boolean(res.isAdmin));
+        })
+        .catch(() => {
+          // Non-fatal during background hydration
+        });
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [hydrateFromFirestore]);
+
+  // Seamlessly restore verified server session via HttpOnly cookie after page reload
+  // and migrate any pre-existing local accounts when Admin QR is active.
+  useEffect(() => {
+    let cancelled = false;
+    void fetch('/api/auth/me', {
+      cache: 'no-store',
+      credentials: 'include',
+      headers: { 'X-Requested-With': 'XMLHttpRequest' },
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then(
+        (
+          data: {
+            ok?: boolean;
+            user?: UserAccount;
+            token?: string;
+            storage?: AppStoreValue['accountStorageStatus'];
+          } | null
+        ) => {
+          if (cancelled || !data?.ok || !data.user) return;
+          if (typeof data.token === 'string' && data.token) {
+            authTokenRef.current = data.token;
+          }
+          if (data.storage) {
+            setAccountStorageStatus(data.storage);
+          }
+          const restoredUser = data.user;
+          setState((prev) => {
+            const exists = prev.users.some(
+              (u) =>
+                u.id === restoredUser.id ||
+                u.email.toLowerCase() === restoredUser.email.toLowerCase()
+            );
+            const mergedUsers = exists
+              ? prev.users.map((u) =>
+                  u.id === restoredUser.id ||
+                  u.email.toLowerCase() === restoredUser.email.toLowerCase()
+                    ? { ...u, ...restoredUser, password: '' }
+                    : u
+                )
+              : [restoredUser, ...prev.users];
+            return {
+              ...prev,
+              users: mergedUsers,
+              activeUserId: restoredUser.id,
+            };
+          });
+          if (restoredUser.role === 'admin_qr') {
+            void syncAdminAccountsFromServer(data.token ?? null, usersSnapshotRef.current);
+          }
+        }
+      )
+      .catch(() => {
+        // Offline or non-server mode: keep local state
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [syncAdminAccountsFromServer]);
+
+  const loginWithCredentials: AppStoreValue['loginWithCredentials'] = useCallback(
+    async (email, password, selectedRole) => {
       const normalizedEmail = email.trim().toLowerCase();
-      const found = state.users.find((u) => u.email.toLowerCase() === normalizedEmail);
-      if (!found) {
+      const localFallback = () => {
+        const found = state.users.find((u) => u.email.toLowerCase() === normalizedEmail);
+        if (!found) {
+          return {
+            ok: false,
+            error: 'Akun email tidak terdaftar. Hubungi Admin QR untuk pembuatan akun resmi.',
+          };
+        }
+        if (!found.active) {
+          return { ok: false, error: 'Akun Anda sedang dinonaktifkan oleh Admin QR.' };
+        }
+        if (
+          !verifyUserPassword(password, found) &&
+          !verifyUserPassword(password.trim(), found)
+        ) {
+          return { ok: false, error: 'Kata sandi salah. Silakan periksa kembali.' };
+        }
+        if (found.role !== selectedRole) {
+          const expectedLabel = getRoleDisplayLabel(selectedRole);
+          const actualLabel = getRoleDisplayLabel(found.role);
+          return {
+            ok: false,
+            error: `Akun ini terdaftar pada peran "${actualLabel}", bukan "${expectedLabel}". Silakan pilih tab peran yang sesuai.`,
+          };
+        }
+        setState((prev) => ({ ...prev, activeUserId: found.id }));
+        setActiveModuleState('dashboard');
+        addToast({
+          type: 'success',
+          title: `Selamat datang, ${found.name}`,
+          description: `Masuk sebagai ${found.title} (Unit ${found.unit})`,
+        });
+        return { ok: true };
+      };
+
+      try {
+        const res = await fetch('/api/auth/login', {
+          method: 'POST',
+          credentials: 'include',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest',
+          },
+          body: JSON.stringify({
+            email: normalizedEmail,
+            password,
+            selectedRole,
+          }),
+        });
+        const data = (await res.json().catch(() => null)) as {
+          ok?: boolean;
+          user?: UserAccount;
+          token?: string;
+          storage?: AppStoreValue['accountStorageStatus'];
+          errorCode?: string;
+          error?: string;
+        } | null;
+
+        if (data?.storage) {
+          setAccountStorageStatus(data.storage);
+        }
+
+        if (res.ok && data?.ok && data.user && data.token) {
+          authTokenRef.current = data.token;
+          const loggedInUser = data.user;
+          setState((prev) => {
+            const exists = prev.users.some(
+              (u) => u.id === loggedInUser.id || u.email.toLowerCase() === loggedInUser.email.toLowerCase()
+            );
+            const mergedUsers = exists
+              ? prev.users.map((u) =>
+                  u.id === loggedInUser.id || u.email.toLowerCase() === loggedInUser.email.toLowerCase()
+                    ? { ...u, ...loggedInUser, password: '' }
+                    : u
+                )
+              : [loggedInUser, ...prev.users];
+            return {
+              ...prev,
+              users: mergedUsers,
+              activeUserId: loggedInUser.id,
+            };
+          });
+          setActiveModuleState('dashboard');
+          addToast({
+            type: 'success',
+            title: `Selamat datang, ${loggedInUser.name}`,
+            description: `Masuk sebagai ${loggedInUser.title} (Unit ${loggedInUser.unit})`,
+          });
+          if (loggedInUser.role === 'admin_qr') {
+            void syncAdminAccountsFromServer(data.token, state.users);
+          }
+          return { ok: true };
+        }
+
+        // If not yet migrated to server but present on this exact browser's pre-migration localStorage, allow local login
+        if (data?.errorCode === 'EMAIL_NOT_FOUND') {
+          const localMatch = state.users.find((u) => u.email.toLowerCase() === normalizedEmail);
+          if (localMatch) {
+            return localFallback();
+          }
+        }
+
         return {
           ok: false,
-          error: 'Akun email tidak terdaftar. Hubungi Admin QR untuk pembuatan akun resmi.',
+          error:
+            data?.error ||
+            'Akun email tidak terdaftar. Hubungi Admin QR untuk pembuatan akun resmi.',
         };
+      } catch {
+        // Offline / non-server fallback
+        return localFallback();
       }
-      if (!found.active) {
-        return { ok: false, error: 'Akun Anda sedang dinonaktifkan oleh Admin QR.' };
-      }
-      if (!verifyUserPassword(password, found)) {
-        return { ok: false, error: 'Kata sandi salah. Silakan periksa kembali.' };
-      }
-      if (found.role !== selectedRole) {
-        const expectedLabel = getRoleDisplayLabel(selectedRole);
-        const actualLabel = getRoleDisplayLabel(found.role);
+    },
+    [state.users, addToast, syncAdminAccountsFromServer]
+  );
+
+  const loginWithGoogle: AppStoreValue['loginWithGoogle'] = useCallback(async () => {
+    try {
+      const fbUser = await signInWithFirebaseGoogle();
+      const identity = await resolveFirebasePortalIdentity(fbUser);
+      if (!identity.ok || !identity.user) {
+        await signOutFirebase();
         return {
           ok: false,
-          error: `Akun ini terdaftar pada peran "${actualLabel}", bukan "${expectedLabel}". Silakan pilih tab peran yang sesuai.`,
+          error:
+            identity.error ||
+            'Akun Google Anda belum terdaftar oleh Admin QR di SIKENDI.',
         };
       }
-      setState((prev) => ({ ...prev, activeUserId: found.id }));
+
+      const loggedInUser = identity.user;
+      setIsFirebaseAuthenticated(true);
+      firebaseAdminRef.current = Boolean(identity.isAdmin);
+      setState((prev) => {
+        const exists = prev.users.some(
+          (u) =>
+            u.id === loggedInUser.id ||
+            u.email.toLowerCase() === loggedInUser.email.toLowerCase()
+        );
+        const mergedUsers = exists
+          ? prev.users.map((u) =>
+              u.id === loggedInUser.id ||
+              u.email.toLowerCase() === loggedInUser.email.toLowerCase()
+                ? { ...u, ...loggedInUser, password: '' }
+                : u
+            )
+          : [loggedInUser, ...prev.users];
+        return {
+          ...prev,
+          users: mergedUsers,
+          activeUserId: loggedInUser.id,
+        };
+      });
       setActiveModuleState('dashboard');
       addToast({
         type: 'success',
-        title: `Selamat datang, ${found.name}`,
-        description: `Masuk sebagai ${found.title} (Unit ${found.unit})`,
+        title: `Selamat datang, ${loggedInUser.name}`,
+        description: `Masuk via Google Firebase sebagai ${loggedInUser.title} (Unit ${loggedInUser.unit})`,
       });
+      void hydrateFromFirestore(Boolean(identity.isAdmin));
       return { ok: true };
-    },
-    [state.users, addToast]
-  );
+    } catch (err) {
+      const rawMsg = err instanceof Error ? err.message : '';
+      if (rawMsg.includes('popup-closed-by-user') || rawMsg.includes('cancelled-popup-request')) {
+        return { ok: false, error: 'Jendela login Google ditutup sebelum selesai.' };
+      }
+      if (rawMsg.includes('unauthorized-domain')) {
+        return {
+          ok: false,
+          error:
+            'Domain ini belum ditambahkan ke Authorized Domains di Firebase Console (Authentication → Settings → Authorized domains).',
+        };
+      }
+      return {
+        ok: false,
+        error: rawMsg || 'Gagal masuk menggunakan akun Google Firebase.',
+      };
+    }
+  }, [addToast, hydrateFromFirestore]);
 
   const logout = useCallback(() => {
+    authTokenRef.current = null;
+    firebaseAdminRef.current = false;
+    setIsFirebaseAuthenticated(false);
+    void signOutFirebase().catch(() => {
+      // Non-fatal
+    });
+    void fetch('/api/auth/logout', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'X-Requested-With': 'XMLHttpRequest' },
+    }).catch(() => {
+      // Non-fatal if offline
+    });
     setState((prev) => ({ ...prev, activeUserId: null }));
     setActiveModuleState('dashboard');
     addToast({
@@ -1457,6 +1938,10 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           : prev.workflowNotifications,
       }));
 
+      if (auth.currentUser) {
+        void saveFirestoreDocumentMetadata(newDoc, firebaseAdminRef.current).catch(() => {});
+      }
+
       addToast({
         type: 'success',
         title: isDraft
@@ -1548,6 +2033,10 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             ? `Admin QR memperbarui metadata & tanggal kadaluarsa (${updatedDoc.docNumber}): ${cleanExpiry || 'Dikosongkan'}.`
             : `Pembaruan informasi dokumen (${updatedDoc.docNumber}).`,
         });
+
+        if (auth.currentUser) {
+          void saveFirestoreDocumentMetadata(updatedDoc, firebaseAdminRef.current).catch(() => {});
+        }
 
         return {
           ...prev,
@@ -5133,7 +5622,7 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   );
 
   const createUserAccount: AppStoreValue['createUserAccount'] = useCallback(
-    (input) => {
+    async (input) => {
       if (!currentUser || currentUser.role !== 'admin_qr') {
         return { ok: false, error: 'Hanya Admin Departemen QR yang berwenang membuat akun pengguna.' };
       }
@@ -5141,39 +5630,130 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       if (!normalized || !normalized.includes('@')) {
         return { ok: false, error: 'Format email karyawan tidak valid.' };
       }
-      if (state.users.some((u) => u.email.toLowerCase() === normalized)) {
-        return { ok: false, error: 'Email karyawan sudah terdaftar pada sistem.' };
-      }
       if (!input.password || input.password.trim().length < 6) {
         return { ok: false, error: 'Kata sandi minimal 6 karakter.' };
       }
-      const { passwordHash, passwordSalt } = hashUserPassword(input.password);
-      const newAccount: UserAccount = {
-        ...input,
-        email: normalized,
-        password: '',
-        passwordHash,
-        passwordSalt,
-        id: `usr-${Date.now()}`,
-        active: true,
-        createdAt: currentWibToday(),
-      };
-      setState((prev) => ({
-        ...prev,
-        users: [newAccount, ...prev.users],
-      }));
-      addToast({
-        type: 'success',
-        title: 'Akun Karyawan Dibuat',
-        description: `${newAccount.name} (${newAccount.title}) siap langsung login dengan sandi terenkripsi.`,
-      });
-      return { ok: true };
+
+      // Primary Firebase Firestore cloud write when Admin QR is authenticated via Firebase
+      if (auth.currentUser && firebaseAdminRef.current) {
+        if (state.users.some((u) => u.email.toLowerCase() === normalized)) {
+          return { ok: false, error: 'Email karyawan sudah terdaftar pada sistem.' };
+        }
+        const createdUser: UserAccount = {
+          id: sanitizeFirestoreId(`usr_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`),
+          name: input.name.trim(),
+          email: normalized,
+          password: '',
+          role: input.role,
+          positionLevel: input.positionLevel,
+          title: input.title.trim(),
+          unit: input.unit,
+          managedUnits:
+            input.role === 'kadep' || input.role === 'kadiv'
+              ? input.managedUnits && input.managedUnits.length > 0
+                ? input.managedUnits
+                : [input.unit]
+              : undefined,
+          active: true,
+          createdAt: currentWibToday(),
+        };
+        try {
+          await saveFirestoreAccount(createdUser);
+          setAccountStorageStatus({
+            mode: 'firebase',
+            cloudSynced: true,
+            label: 'Sinkronisasi Cloud Aktif (Firebase Firestore)',
+            detail: 'Semua akun tersimpan terpusat di Firebase Firestore dan langsung sinkron di seluruh PC & Vercel.',
+          });
+          setState((prev) => ({
+            ...prev,
+            users: [createdUser, ...prev.users.filter((u) => u.email.toLowerCase() !== normalized)],
+          }));
+          // Best-effort mirror to backend API if also logged into server session
+          if (authTokenRef.current) {
+            void fetch('/api/accounts', {
+              method: 'POST',
+              credentials: 'include',
+              headers: buildAuthHeaders(true),
+              body: JSON.stringify({
+                ...createdUser,
+                password: input.password.trim(),
+              }),
+            }).catch(() => {});
+          }
+          addToast({
+            type: 'success',
+            title: 'Akun Karyawan Tersimpan di Firebase',
+            description: `${createdUser.name} (${createdUser.title}) sudah tersinkron di cloud dan siap login dari PC mana pun.`,
+          });
+          return { ok: true };
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Gagal menyimpan akun ke Firebase Firestore.';
+          return { ok: false, error: msg };
+        }
+      }
+
+      try {
+        const res = await fetch('/api/accounts', {
+          method: 'POST',
+          credentials: 'include',
+          headers: buildAuthHeaders(true),
+          body: JSON.stringify({
+            name: input.name.trim(),
+            email: normalized,
+            password: input.password.trim(),
+            role: input.role,
+            positionLevel: input.positionLevel,
+            title: input.title.trim(),
+            unit: input.unit,
+            managedUnits: input.managedUnits,
+            createdAt: currentWibToday(),
+          }),
+        });
+        const data = (await res.json().catch(() => null)) as {
+          ok?: boolean;
+          user?: UserAccount;
+          accounts?: UserAccount[];
+          storage?: AppStoreValue['accountStorageStatus'];
+          error?: string;
+        } | null;
+
+        if (data?.storage) {
+          setAccountStorageStatus(data.storage);
+        }
+
+        if (!res.ok || !data?.ok || !data.user) {
+          const errMsg =
+            res.status === 401
+              ? 'Sesi keamanan Admin QR telah berakhir. Silakan keluar dan masuk kembali sebagai Admin QR.'
+              : data?.error || 'Gagal menyimpan akun baru ke server.';
+          if (res.status === 401) {
+            addToast({ type: 'warning', title: 'Perlu Login Ulang Admin QR', description: errMsg });
+          }
+          return { ok: false, error: errMsg };
+        }
+
+        const createdUser = data.user;
+        const serverAccounts = Array.isArray(data.accounts) ? data.accounts : null;
+        setState((prev) => ({
+          ...prev,
+          users: serverAccounts ?? [createdUser, ...prev.users],
+        }));
+        addToast({
+          type: 'success',
+          title: 'Akun Karyawan Dibuat',
+          description: `${createdUser.name} (${createdUser.title}) tersimpan di server dan siap langsung login dari perangkat mana pun.`,
+        });
+        return { ok: true };
+      } catch {
+        return { ok: false, error: 'Gagal menghubungi server untuk membuat akun karyawan.' };
+      }
     },
-    [currentUser, state.users, addToast]
+    [currentUser, state.users, addToast, buildAuthHeaders]
   );
 
   const updateUserAccount: AppStoreValue['updateUserAccount'] = useCallback(
-    (userId, patch) => {
+    async (userId, patch) => {
       if (!currentUser || currentUser.role !== 'admin_qr') {
         return { ok: false, error: 'Hanya Admin QR yang berwenang mengubah data akun.' };
       }
@@ -5181,50 +5761,107 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       if (!normalizedEmail || !normalizedEmail.includes('@')) {
         return { ok: false, error: 'Format email tidak valid.' };
       }
-      if (
-        state.users.some(
-          (u) => u.id !== userId && u.email.toLowerCase() === normalizedEmail
-        )
-      ) {
-        return { ok: false, error: 'Email tersebut sudah digunakan akun lain.' };
-      }
       if (userId === currentUser.id && patch.role !== 'admin_qr') {
         return { ok: false, error: 'Anda tidak dapat menurunkan peran Admin QR pada akun Anda sendiri.' };
       }
-      setState((prev) => ({
-        ...prev,
-        users: prev.users.map((u) =>
-          u.id === userId
-            ? {
-                ...u,
-                name: patch.name.trim(),
-                email: normalizedEmail,
-                role: patch.role,
-                positionLevel: patch.positionLevel,
-                title: patch.title.trim(),
-                unit: patch.unit,
-                managedUnits:
-                  patch.role === 'kadep' || patch.role === 'kadiv'
-                    ? patch.managedUnits && patch.managedUnits.length > 0
-                      ? patch.managedUnits
-                      : [patch.unit]
-                    : undefined,
-              }
-            : u
-        ),
-      }));
-      addToast({
-        type: 'success',
-        title: 'Data Akun Diperbarui',
-        description: `Perubahan profil & hak akses ${patch.name.trim()} telah disimpan.`,
-      });
-      return { ok: true };
+
+      if (auth.currentUser && firebaseAdminRef.current) {
+        const target = state.users.find((u) => u.id === userId);
+        if (!target) return { ok: false, error: 'Akun tidak ditemukan.' };
+        if (state.users.some((u) => u.id !== userId && u.email.toLowerCase() === normalizedEmail)) {
+          return { ok: false, error: 'Email tersebut sudah digunakan akun lain.' };
+        }
+        const updatedUser: UserAccount = {
+          ...target,
+          name: patch.name.trim(),
+          email: normalizedEmail,
+          role: patch.role,
+          positionLevel: patch.positionLevel,
+          title: patch.title.trim(),
+          unit: patch.unit,
+          managedUnits:
+            patch.role === 'kadep' || patch.role === 'kadiv'
+              ? patch.managedUnits && patch.managedUnits.length > 0
+                ? patch.managedUnits
+                : [patch.unit]
+              : undefined,
+        };
+        try {
+          await saveFirestoreAccount(updatedUser);
+          setState((prev) => ({
+            ...prev,
+            users: prev.users.map((u) => (u.id === userId ? updatedUser : u)),
+          }));
+          addToast({
+            type: 'success',
+            title: 'Data Akun Diperbarui di Firebase',
+            description: `Perubahan profil & hak akses ${updatedUser.name} tersinkron di seluruh perangkat.`,
+          });
+          return { ok: true };
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Gagal memperbarui data akun di Firebase.';
+          return { ok: false, error: msg };
+        }
+      }
+
+      try {
+        const res = await fetch(`/api/accounts/${encodeURIComponent(userId)}`, {
+          method: 'PATCH',
+          credentials: 'include',
+          headers: buildAuthHeaders(true),
+          body: JSON.stringify({
+            name: patch.name.trim(),
+            email: normalizedEmail,
+            role: patch.role,
+            positionLevel: patch.positionLevel,
+            title: patch.title.trim(),
+            unit: patch.unit,
+            managedUnits:
+              patch.role === 'kadep' || patch.role === 'kadiv'
+                ? patch.managedUnits && patch.managedUnits.length > 0
+                  ? patch.managedUnits
+                  : [patch.unit]
+                : undefined,
+          }),
+        });
+        const data = (await res.json().catch(() => null)) as {
+          ok?: boolean;
+          accounts?: UserAccount[];
+          error?: string;
+        } | null;
+
+        if (!res.ok || !data?.ok) {
+          const errMsg =
+            res.status === 401
+              ? 'Sesi keamanan Admin QR telah berakhir. Silakan keluar dan masuk kembali sebagai Admin QR.'
+              : data?.error || 'Gagal memperbarui data akun di server.';
+          if (res.status === 401) {
+            addToast({ type: 'warning', title: 'Perlu Login Ulang Admin QR', description: errMsg });
+          }
+          return { ok: false, error: errMsg };
+        }
+
+        if (Array.isArray(data.accounts)) {
+          setState((prev) => ({
+            ...prev,
+            users: data.accounts!,
+          }));
+        }
+        addToast({
+          type: 'success',
+          title: 'Data Akun Diperbarui',
+          description: `Perubahan profil & hak akses ${patch.name.trim()} telah disimpan di server.`,
+        });
+        return { ok: true };
+      } catch {
+        return { ok: false, error: 'Gagal menghubungi server untuk memperbarui akun.' };
+      }
     },
-    [currentUser, state.users, addToast]
+    [currentUser, state.users, addToast, buildAuthHeaders]
   );
 
   const resetUserPassword: AppStoreValue['resetUserPassword'] = useCallback(
-    (userId, newPassword) => {
+    async (userId, newPassword) => {
       if (!currentUser || currentUser.role !== 'admin_qr') {
         return { ok: false, error: 'Hanya Admin QR yang berwenang mereset kata sandi akun.' };
       }
@@ -5233,25 +5870,45 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       }
       const target = state.users.find((u) => u.id === userId);
       if (!target) return { ok: false, error: 'Akun tidak ditemukan.' };
-      const { passwordHash, passwordSalt } = hashUserPassword(newPassword);
-      setState((prev) => ({
-        ...prev,
-        users: prev.users.map((u) =>
-          u.id === userId ? { ...u, password: '', passwordHash, passwordSalt } : u
-        ),
-      }));
-      addToast({
-        type: 'success',
-        title: 'Kata Sandi Direset',
-        description: `Kata sandi baru untuk ${target.name} telah disimpan secara aman.`,
-      });
-      return { ok: true };
+
+      try {
+        const res = await fetch(`/api/accounts/${encodeURIComponent(userId)}/reset-password`, {
+          method: 'POST',
+          credentials: 'include',
+          headers: buildAuthHeaders(true),
+          body: JSON.stringify({ newPassword: newPassword.trim() }),
+        });
+        const data = (await res.json().catch(() => null)) as {
+          ok?: boolean;
+          error?: string;
+        } | null;
+
+        if (!res.ok || !data?.ok) {
+          const errMsg =
+            res.status === 401
+              ? 'Sesi keamanan Admin QR telah berakhir. Silakan keluar dan masuk kembali sebagai Admin QR.'
+              : data?.error || 'Gagal mereset kata sandi di server.';
+          if (res.status === 401) {
+            addToast({ type: 'warning', title: 'Perlu Login Ulang Admin QR', description: errMsg });
+          }
+          return { ok: false, error: errMsg };
+        }
+
+        addToast({
+          type: 'success',
+          title: 'Kata Sandi Direset',
+          description: `Kata sandi baru untuk ${target.name} telah disimpan secara aman di server.`,
+        });
+        return { ok: true };
+      } catch {
+        return { ok: false, error: 'Gagal menghubungi server untuk mereset kata sandi.' };
+      }
     },
-    [currentUser, state.users, addToast]
+    [currentUser, state.users, addToast, buildAuthHeaders]
   );
 
   const deleteUserAccount: AppStoreValue['deleteUserAccount'] = useCallback(
-    (userId) => {
+    async (userId) => {
       if (!currentUser || currentUser.role !== 'admin_qr') {
         return { ok: false, error: 'Hanya Admin QR yang berwenang menghapus akun.' };
       }
@@ -5260,42 +5917,141 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       }
       const target = state.users.find((u) => u.id === userId);
       if (!target) return { ok: false, error: 'Akun tidak ditemukan.' };
-      setState((prev) => ({
-        ...prev,
-        users: prev.users.filter((u) => u.id !== userId),
-      }));
-      addToast({
-        type: 'info',
-        title: 'Akun Dihapus',
-        description: `Akun ${target.name} (${target.email}) telah dihapus dari sistem.`,
-      });
-      return { ok: true };
+
+      if (auth.currentUser && firebaseAdminRef.current) {
+        try {
+          await deleteFirestoreAccount(userId);
+          setState((prev) => ({
+            ...prev,
+            users: prev.users.filter((u) => u.id !== userId),
+          }));
+          addToast({
+            type: 'info',
+            title: 'Akun Dihapus dari Firebase',
+            description: `Akun ${target.name} (${target.email}) telah dihapus dari database cloud.`,
+          });
+          return { ok: true };
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Gagal menghapus akun di Firebase.';
+          return { ok: false, error: msg };
+        }
+      }
+
+      try {
+        const res = await fetch(`/api/accounts/${encodeURIComponent(userId)}`, {
+          method: 'DELETE',
+          credentials: 'include',
+          headers: buildAuthHeaders(false),
+        });
+        const data = (await res.json().catch(() => null)) as {
+          ok?: boolean;
+          accounts?: UserAccount[];
+          error?: string;
+        } | null;
+
+        if (!res.ok || !data?.ok) {
+          const msg =
+            res.status === 401
+              ? 'Sesi keamanan Admin QR telah berakhir. Silakan keluar dan masuk kembali sebagai Admin QR.'
+              : data?.error || 'Gagal menghapus akun di server.';
+          addToast({ type: res.status === 401 ? 'warning' : 'error', title: 'Gagal Menghapus Akun', description: msg });
+          return { ok: false, error: msg };
+        }
+
+        setState((prev) => ({
+          ...prev,
+          users: Array.isArray(data.accounts)
+            ? data.accounts
+            : prev.users.filter((u) => u.id !== userId),
+        }));
+        addToast({
+          type: 'info',
+          title: 'Akun Dihapus',
+          description: `Akun ${target.name} (${target.email}) telah dihapus dari server.`,
+        });
+        return { ok: true };
+      } catch {
+        return { ok: false, error: 'Gagal menghubungi server untuk menghapus akun.' };
+      }
     },
-    [currentUser, state.users, addToast]
+    [currentUser, state.users, addToast, buildAuthHeaders]
   );
 
-  const toggleUserActive = useCallback(
-    (userId: string) => {
-      if (!currentUser || currentUser.role !== 'admin_qr') return;
+  const toggleUserActive: AppStoreValue['toggleUserActive'] = useCallback(
+    async (userId: string) => {
+      if (!currentUser || currentUser.role !== 'admin_qr') {
+        return { ok: false, error: 'Hanya Admin QR yang berwenang mengubah status akun.' };
+      }
       if (currentUser.id === userId) {
         addToast({
           type: 'warning',
           title: 'Tidak Dapat Menonaktifkan Akun Sendiri',
           description: 'Anda sedang login menggunakan akun ini.',
         });
-        return;
+        return { ok: false, error: 'Tidak dapat menonaktifkan akun sendiri.' };
       }
-      setState((prev) => ({
-        ...prev,
-        users: prev.users.map((u) => (u.id === userId ? { ...u, active: !u.active } : u)),
-      }));
-      addToast({
-        type: 'info',
-        title: 'Status Akun Diperbarui',
-        description: 'Perubahan hak akses login langsung berlaku.',
-      });
+      const target = state.users.find((u) => u.id === userId);
+      if (!target) return { ok: false, error: 'Akun tidak ditemukan.' };
+
+      if (auth.currentUser && firebaseAdminRef.current) {
+        const toggled: UserAccount = { ...target, active: !target.active };
+        try {
+          await saveFirestoreAccount(toggled);
+          setState((prev) => ({
+            ...prev,
+            users: prev.users.map((u) => (u.id === userId ? toggled : u)),
+          }));
+          addToast({
+            type: 'info',
+            title: 'Status Akun Diperbarui di Firebase',
+            description: 'Perubahan hak akses login langsung berlaku di seluruh perangkat.',
+          });
+          return { ok: true };
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Gagal memperbarui status akun di Firebase.';
+          return { ok: false, error: msg };
+        }
+      }
+
+      try {
+        const res = await fetch(`/api/accounts/${encodeURIComponent(userId)}`, {
+          method: 'PATCH',
+          credentials: 'include',
+          headers: buildAuthHeaders(true),
+          body: JSON.stringify({ active: !target.active }),
+        });
+        const data = (await res.json().catch(() => null)) as {
+          ok?: boolean;
+          accounts?: UserAccount[];
+          error?: string;
+        } | null;
+
+        if (!res.ok || !data?.ok) {
+          const msg =
+            res.status === 401
+              ? 'Sesi keamanan Admin QR telah berakhir. Silakan keluar dan masuk kembali sebagai Admin QR.'
+              : data?.error || 'Gagal memperbarui status akun di server.';
+          addToast({ type: res.status === 401 ? 'warning' : 'error', title: 'Gagal Memperbarui Status', description: msg });
+          return { ok: false, error: msg };
+        }
+
+        if (Array.isArray(data.accounts)) {
+          setState((prev) => ({
+            ...prev,
+            users: data.accounts!,
+          }));
+        }
+        addToast({
+          type: 'info',
+          title: 'Status Akun Diperbarui',
+          description: 'Perubahan hak akses login langsung berlaku di seluruh perangkat.',
+        });
+        return { ok: true };
+      } catch {
+        return { ok: false, error: 'Gagal menghubungi server untuk mengubah status akun.' };
+      }
     },
-    [currentUser, addToast]
+    [currentUser, state.users, addToast, buildAuthHeaders]
   );
 
   const sendReminderEmail: AppStoreValue['sendReminderEmail'] = useCallback(
@@ -5814,6 +6570,9 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         ...prev,
         masterUnits: [...prev.masterUnits, entry],
       }));
+      if (auth.currentUser && firebaseAdminRef.current) {
+        void saveFirestoreUnit(entry).catch(() => {});
+      }
       addToast({
         type: 'success',
         title: 'Unit Baru Ditambahkan',
@@ -5841,6 +6600,15 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       ) {
         return { ok: false, error: `Nama unit "${cleanName}" sudah digunakan.` };
       }
+      const existingUnit = state.masterUnits.find((u) => u.id === unitId);
+      const updatedUnit: UnitMasterEntry | null = existingUnit
+        ? {
+            ...existingUnit,
+            name: cleanName,
+            code: cleanCode,
+            division: patch.division?.trim() || undefined,
+          }
+        : null;
       setState((prev) => ({
         ...prev,
         masterUnits: prev.masterUnits.map((u) =>
@@ -5849,6 +6617,9 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             : u
         ),
       }));
+      if (updatedUnit && auth.currentUser && firebaseAdminRef.current) {
+        void saveFirestoreUnit(updatedUnit).catch(() => {});
+      }
       addToast({
         type: 'success',
         title: 'Master Unit Diperbarui',
@@ -5864,12 +6635,19 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       if (!currentUser || !canManageMasterUnits(currentUser)) {
         return { ok: false, error: 'Hanya Admin Departemen QR yang berwenang mengubah status Master Unit.' };
       }
+      const existingUnit = state.masterUnits.find((u) => u.id === unitId);
+      const toggledUnit: UnitMasterEntry | null = existingUnit
+        ? { ...existingUnit, active: !existingUnit.active }
+        : null;
       setState((prev) => ({
         ...prev,
         masterUnits: prev.masterUnits.map((u) =>
           u.id === unitId ? { ...u, active: !u.active } : u
         ),
       }));
+      if (toggledUnit && auth.currentUser && firebaseAdminRef.current) {
+        void saveFirestoreUnit(toggledUnit).catch(() => {});
+      }
       addToast({
         type: 'info',
         title: 'Status Unit Diperbarui',
@@ -5877,14 +6655,14 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       });
       return { ok: true };
     },
-    [currentUser, addToast]
+    [currentUser, state.masterUnits, addToast]
   );
 
   const resetDemoData = useCallback(() => {
     if (guardDirekturMutation()) return;
     if (!currentUser || currentUser.role !== 'admin_qr') return;
     const fresh: PersistedState = {
-      users: createSeedUsers().map((u) => sealUserAccountCredentials(u)),
+      users: state.users.length > 0 ? state.users : createSeedUsers().map((u) => sealUserAccountCredentials(u)),
       documents: createSeedDocuments(),
       masterUnits: DEFAULT_MASTER_UNITS,
       pokjaFiles: [],
@@ -5951,6 +6729,8 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     markNotificationRead,
     markAllNotificationsRead,
     loginWithCredentials,
+    loginWithGoogle,
+    isFirebaseAuthenticated,
     logout,
     createDocument,
     updateDocument,
@@ -5989,6 +6769,8 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     updateTraining,
     toggleTrainingStatus,
     deleteTraining,
+    accountStorageStatus,
+    refreshAccountsFromServer,
     createUserAccount,
     updateUserAccount,
     resetUserPassword,

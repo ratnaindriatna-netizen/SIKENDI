@@ -10,6 +10,7 @@ import { TimesheetsView } from './components/TimesheetsView';
 import { AuditLogView } from './components/AuditLogView';
 import { DatabaseSyncView } from './components/DatabaseSyncView';
 import { ToastContainer } from './components/ToastContainer';
+import { ErrorBoundary } from './components/ErrorBoundary';
 
 const PortalRouter: React.FC = () => {
   const { currentUser, activeModule } = useAppStore();
@@ -62,8 +63,10 @@ const PortalRouter: React.FC = () => {
 
 export default function App() {
   return (
-    <AppStoreProvider>
-      <PortalRouter />
-    </AppStoreProvider>
+    <ErrorBoundary>
+      <AppStoreProvider>
+        <PortalRouter />
+      </AppStoreProvider>
+    </ErrorBoundary>
   );
 }

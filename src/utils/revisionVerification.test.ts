@@ -29,6 +29,7 @@ import {
   parseIndentedLine,
 } from './formalListHelper';
 import { generateKebijakanDocxBlob, generateKebijakanPdfDataUri } from './kebijakanGenerator';
+import { ServerAccountStore } from '../server/accountStore';
 import type {
   AccreditationItem,
   DocumentAuditEntry,
@@ -1071,6 +1072,227 @@ test('Bagian B (B2, B3, B4, B5): role-based workflow notifications for Admin QR,
   assert.ok(panelSrc.includes('AUTO_DISMISS_MS = 10_000'), 'Top-right card auto-dismiss must be 10 seconds');
   assert.ok(panelSrc.includes('!panelOpen && incomingToast !== null'), 'Top-right card and bottom-left panel must be mutually exclusive');
 });
+
+test('Cross-PC Vercel Account Sync (Upstash/KV): account created on Instance A logs in immediately on fresh Instance B and token validates on Instance C', async () => {
+  const kvMemory = new Map<string, string>();
+  const mockKvFetch: typeof fetch = async (_input, init) => {
+    const cmd = JSON.parse(String(init?.body ?? '[]')) as string[];
+    if (cmd[0] === 'GET') {
+      return new Response(JSON.stringify({ result: kvMemory.get(cmd[1]) ?? null }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (cmd[0] === 'SET') {
+      kvMemory.set(cmd[1], cmd[2]);
+      return new Response(JSON.stringify({ result: 'OK' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return new Response(JSON.stringify({ error: 'unsupported' }), { status: 400 });
+  };
+
+  const kvConfig = { url: 'https://kv-test.upstash.io', token: 'test-kv-token-1234567890' };
+  const lambdaA = new ServerAccountStore({ isReadOnlyRuntime: true, kvConfig, fetchImpl: mockKvFetch });
+  const lambdaB = new ServerAccountStore({ isReadOnlyRuntime: true, kvConfig, fetchImpl: mockKvFetch });
+
+  // PC A (Lambda A): Admin QR creates a new Kadiv account
+  const created = await lambdaA.createAccount({
+    name: 'Ns. Joan Pollatu, S.Kep',
+    email: 'joan.pollatu@mayapadahospital.com',
+    password: 'SamplePass#2026',
+    role: 'kadiv',
+    positionLevel: 'kadiv',
+    title: 'Kepala Divisi Keperawatan',
+    unit: 'Keperawatan',
+    managedUnits: ['Keperawatan', 'IGD'],
+  });
+  assert.equal(created.ok, true);
+  assert.equal(created.storage.mode, 'kv');
+  assert.equal(created.storage.cloudSynced, true);
+
+  // Verify stored KV payload never contains plaintext password
+  const storedRaw = kvMemory.get('sikendi:accounts:v1') ?? '';
+  assert.equal(storedRaw.includes('SamplePass#2026'), false, 'KV payload must never store plaintext passwords');
+  assert.ok(storedRaw.includes('scrypt_v1$'), 'KV payload must store scrypt hashes');
+
+  // PC B (Cold-start Lambda B): new Kadiv immediately logs in
+  const loginB = await lambdaB.authenticate({
+    email: 'joan.pollatu@mayapadahospital.com',
+    password: 'SamplePass#2026',
+    selectedRole: 'kadiv',
+    clientKey: 'pc-b',
+  });
+  assert.equal(loginB.ok, true);
+  assert.equal(loginB.user.email, 'joan.pollatu@mayapadahospital.com');
+  assert.equal(loginB.user.role, 'kadiv');
+
+  // Admin QR resets password on Lambda A -> Lambda B (even with warm cache!) accepts new password immediately
+  const resetRes = await lambdaA.resetPassword(created.user.id, 'UpdatedPass#2026');
+  assert.equal(resetRes.ok, true);
+
+  const loginAfterReset = await lambdaB.authenticate({
+    email: 'joan.pollatu@mayapadahospital.com',
+    password: 'UpdatedPass#2026',
+    selectedRole: 'kadiv',
+    clientKey: 'pc-b',
+  });
+  assert.equal(loginAfterReset.ok, true);
+});
+
+test('Cross-PC Vercel Account Sync (Google Apps Script Auth Vault): shares hashed vault & cross-lambda session secret safely', async () => {
+  let gasVaultAccounts: unknown[] = [];
+  const sharedGasSecret = 'abcdef0123456789abcdef0123456789abcdef0123456789';
+
+  const mockGasFetch: typeof fetch = async (_input, init) => {
+    const body = JSON.parse(String(init?.body ?? '{}')) as {
+      action?: string;
+      accounts?: unknown[];
+    };
+    if (body.action === 'auth_load') {
+      return new Response(
+        JSON.stringify({ ok: true, accounts: gasVaultAccounts, sessionSecret: sharedGasSecret }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (body.action === 'auth_save') {
+      gasVaultAccounts = Array.isArray(body.accounts) ? body.accounts : [];
+      return new Response(
+        JSON.stringify({ ok: true, count: gasVaultAccounts.length, sessionSecret: sharedGasSecret }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response(JSON.stringify({ ok: false, error: 'Aksi tidak dikenal' }), { status: 200 });
+  };
+
+  const gasUrl = 'https://script.google.com/macros/s/AKfycbTestVault12345/exec';
+  const lambdaA = new ServerAccountStore({
+    isReadOnlyRuntime: true,
+    kvConfig: null,
+    getGasWebAppUrl: () => gasUrl,
+    fetchImpl: mockGasFetch,
+  });
+  const lambdaB = new ServerAccountStore({
+    isReadOnlyRuntime: true,
+    kvConfig: null,
+    getGasWebAppUrl: () => gasUrl,
+    fetchImpl: mockGasFetch,
+  });
+
+  const created = await lambdaA.createAccount({
+    name: 'dr. Raka CrossPC',
+    email: 'raka.crosspc@mayapadahospital.com',
+    password: 'GasVaultPass#2026',
+    role: 'kadep',
+    positionLevel: 'kadept',
+    title: 'Kadep Medis',
+    unit: 'IGD',
+    managedUnits: ['IGD'],
+  });
+  assert.equal(created.ok, true);
+  assert.equal(created.storage.mode, 'gas');
+
+  // Verify token signed on Lambda A validates on brand-new Lambda B using GAS shared sessionSecret
+  const loginA = await lambdaA.authenticate({
+    email: 'raka.crosspc@mayapadahospital.com',
+    password: 'GasVaultPass#2026',
+    selectedRole: 'kadep',
+    clientKey: 'pc-a',
+  });
+  assert.equal(loginA.ok, true);
+  const claimsOnB = await lambdaB.verifySessionTokenAsync(loginA.token);
+  assert.ok(claimsOnB, 'Token signed on Lambda A must verify on fresh Lambda B via GAS shared secret');
+  assert.equal(claimsOnB.email, 'raka.crosspc@mayapadahospital.com');
+
+  // Verify PC B can also log in directly
+  const loginB = await lambdaB.authenticate({
+    email: 'raka.crosspc@mayapadahospital.com',
+    password: 'GasVaultPass#2026',
+    selectedRole: 'kadep',
+    clientKey: 'pc-b',
+  });
+  assert.equal(loginB.ok, true);
+});
+
+test('Vercel Read-Only Safety: returns clear 503 error instead of EROFS when cloud storage is unconfigured or Code.gs is outdated', async () => {
+  const unconfiguredVercel = new ServerAccountStore({
+    isReadOnlyRuntime: true,
+    kvConfig: null,
+    getGasWebAppUrl: () => '',
+  });
+  const res1 = await unconfiguredVercel.createAccount({
+    name: 'Test User',
+    email: 'test.unconfigured@mayapadahospital.com',
+    password: 'Password123',
+    role: 'kanit',
+    positionLevel: 'kanit',
+    title: 'Kanit IGD',
+    unit: 'IGD',
+  });
+  assert.equal(res1.ok, false);
+  if (!res1.ok) {
+    assert.equal(res1.status, 503);
+    assert.equal(res1.errorCode, 'CLOUD_STORAGE_REQUIRED');
+  }
+
+  // Outdated Code.gs returning "Aksi tidak dikenal: auth_save"
+  const outdatedGasStore = new ServerAccountStore({
+    isReadOnlyRuntime: true,
+    kvConfig: null,
+    getGasWebAppUrl: () => 'https://script.google.com/macros/s/AKfycbOldScript/exec',
+    fetchImpl: async (_u, init) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as { action?: string };
+      return new Response(
+        JSON.stringify({ ok: false, error: `Aksi tidak dikenal: ${body.action}` }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    },
+  });
+  const res2 = await outdatedGasStore.createAccount({
+    name: 'Test User 2',
+    email: 'test.outdated@mayapadahospital.com',
+    password: 'Password123',
+    role: 'kanit',
+    positionLevel: 'kanit',
+    title: 'Kanit IGD',
+    unit: 'IGD',
+  });
+  assert.equal(res2.ok, false);
+  if (!res2.ok) {
+    assert.equal(res2.status, 503);
+    assert.equal(res2.errorCode, 'GAS_SCRIPT_OUTDATED');
+  }
+});
+
+test('Vercel API Routes & Code.gs Vault Integrity: all required serverless endpoints and private GAS vault actions exist', () => {
+  const requiredApiFiles = [
+    'api/auth/login.ts',
+    'api/auth/logout.ts',
+    'api/auth/me.ts',
+    'api/accounts/index.ts',
+    'api/accounts/[id].ts',
+    'api/accounts/[id]/reset-password.ts',
+    'api/accounts/import-local.ts',
+    'api/server-time.ts',
+    'api/sync-config.ts',
+    'api/gas-sync.ts',
+    'api/health.ts',
+  ];
+  for (const relPath of requiredApiFiles) {
+    assert.ok(
+      fs.existsSync(path.resolve(process.cwd(), relPath)),
+      `Missing required Vercel API route: ${relPath}`
+    );
+  }
+
+  const codeGs = fs.readFileSync(path.resolve(process.cwd(), 'google-apps-script/Code.gs'), 'utf8');
+  assert.ok(codeGs.includes("action === 'auth_load'"), 'Code.gs must handle auth_load');
+  assert.ok(codeGs.includes("action === 'auth_save'"), 'Code.gs must handle auth_save');
+  assert.ok(codeGs.includes('SIKENDI_AUTH_VAULT_'), 'Code.gs must store vault in private ScriptProperties');
+  assert.equal(codeGs.includes('scryptHash'), false, 'Code.gs sheet sync must never expose scryptHash column');
+});
+
 
 
 

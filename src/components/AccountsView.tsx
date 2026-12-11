@@ -1,5 +1,6 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Building2,
   CheckCircle2,
   Edit3,
@@ -8,6 +9,7 @@ import {
   KeyRound,
   Lock,
   Plus,
+  RefreshCw,
   Search,
   ShieldAlert,
   Trash2,
@@ -49,6 +51,8 @@ export const AccountsView: React.FC = () => {
     currentUser,
     allUnits,
     masterUnits,
+    accountStorageStatus,
+    refreshAccountsFromServer,
     createUserAccount,
     updateUserAccount,
     resetUserPassword,
@@ -60,6 +64,13 @@ export const AccountsView: React.FC = () => {
   } = useAppStore();
 
   const [activeSubTab, setActiveSubTab] = useState<'accounts' | 'units'>('accounts');
+  const [refreshingAccounts, setRefreshingAccounts] = useState(false);
+
+  useEffect(() => {
+    if (currentUser?.role === 'admin_qr') {
+      void refreshAccountsFromServer();
+    }
+  }, [currentUser?.role, refreshAccountsFromServer]);
   const [searchQuery, setSearchQuery] = useState('');
   const [roleFilter, setRoleFilter] = useState<UserRole | 'ALL'>('ALL');
 
@@ -184,7 +195,7 @@ export const AccountsView: React.FC = () => {
     );
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg('');
     if (!name.trim() || !email.trim() || !password.trim() || !title.trim()) {
@@ -199,7 +210,7 @@ export const AccountsView: React.FC = () => {
       setErrorMsg('Pilih minimal 1 unit wewenang untuk akun Kadep / Kadiv.');
       return;
     }
-    const res = createUserAccount({
+    const res = await createUserAccount({
       name: name.trim(),
       email: email.trim(),
       password: password.trim(),
@@ -254,7 +265,7 @@ export const AccountsView: React.FC = () => {
     }
   };
 
-  const handleSaveEdit = (e: React.FormEvent) => {
+  const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingUser) return;
     setEditError('');
@@ -266,7 +277,7 @@ export const AccountsView: React.FC = () => {
       setEditError('Pilih minimal 1 unit wewenang untuk akun Kadep / Kadiv.');
       return;
     }
-    const res = updateUserAccount(editingUser.id, {
+    const res = await updateUserAccount(editingUser.id, {
       name: editName.trim(),
       email: editEmail.trim(),
       role: editRole,
@@ -282,7 +293,7 @@ export const AccountsView: React.FC = () => {
     setEditingUser(null);
   };
 
-  const handleSaveResetPassword = (e: React.FormEvent) => {
+  const handleSaveResetPassword = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!resetTarget) return;
     setResetError('');
@@ -294,7 +305,7 @@ export const AccountsView: React.FC = () => {
       setResetError('Konfirmasi kata sandi baru tidak cocok.');
       return;
     }
-    const res = resetUserPassword(resetTarget.id, newResetPassword.trim());
+    const res = await resetUserPassword(resetTarget.id, newResetPassword.trim());
     if (!res.ok) {
       setResetError(res.error ?? 'Gagal mereset kata sandi.');
       return;
@@ -428,6 +439,19 @@ export const AccountsView: React.FC = () => {
 
       {activeSubTab === 'accounts' && (
         <>
+          {accountStorageStatus && accountStorageStatus.mode === 'unconfigured' && (
+            <div
+              role="alert"
+              className="rounded-2xl border border-amber-300 bg-amber-50/90 p-4 flex items-start gap-3"
+            >
+              <AlertTriangle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
+              <div className="text-xs text-amber-900 space-y-1">
+                <p className="font-bold">{accountStorageStatus.label}</p>
+                {accountStorageStatus.detail && <p>{accountStorageStatus.detail}</p>}
+              </div>
+            </div>
+          )}
+
           {/* CREATE ACCOUNT FORM */}
           {showCreate && (
             <form onSubmit={handleSubmit} className="glass-panel p-5 space-y-4">
@@ -907,9 +931,11 @@ export const AccountsView: React.FC = () => {
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    deleteUserAccount(deleteTarget.id);
-                    setDeleteTarget(null);
+                  onClick={async () => {
+                    const res = await deleteUserAccount(deleteTarget.id);
+                    if (res.ok) {
+                      setDeleteTarget(null);
+                    }
                   }}
                   className="rounded-full bg-rose-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-rose-700"
                 >
@@ -955,6 +981,20 @@ export const AccountsView: React.FC = () => {
                   {lbl}
                 </button>
               ))}
+              <button
+                type="button"
+                disabled={refreshingAccounts}
+                onClick={async () => {
+                  setRefreshingAccounts(true);
+                  await refreshAccountsFromServer();
+                  setRefreshingAccounts(false);
+                }}
+                title="Muat ulang daftar akun terbaru dari server cloud"
+                className="inline-flex items-center gap-1.5 rounded-full border border-[#0065A4]/25 bg-white px-3 py-1.5 text-xs font-semibold text-[#004E82] hover:bg-[#0065A4]/5 disabled:opacity-60 transition-all"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${refreshingAccounts ? 'animate-spin' : ''}`} />
+                <span>Sinkronkan</span>
+              </button>
             </div>
           </div>
 
@@ -1057,7 +1097,7 @@ export const AccountsView: React.FC = () => {
                             <button
                               type="button"
                               disabled={isSelf}
-                              onClick={() => toggleUserActive(u.id)}
+                              onClick={() => void toggleUserActive(u.id)}
                               className="rounded-full border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40 transition-colors"
                             >
                               {u.active ? 'Nonaktifkan' : 'Aktifkan'}

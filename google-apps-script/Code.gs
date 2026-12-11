@@ -124,6 +124,12 @@ function doPost(e) {
     };
 
     var action = payload.action || 'push';
+    if (action === 'auth_load') {
+      return jsonResponse_(loadAuthVault_());
+    }
+    if (action === 'auth_save') {
+      return jsonResponse_(saveAuthVault_(payload.accounts, options));
+    }
     if (action === 'test') {
       return jsonResponse_(getDatabaseSummary(options));
     }
@@ -657,6 +663,123 @@ function getDatabaseSummary(options) {
     recordCounts: counts,
     checkedAt: Utilities.formatDate(new Date(), 'Asia/Jakarta', 'yyyy-MM-dd HH:mm:ss') + ' WIB',
   };
+}
+
+var AUTH_VAULT_CHUNK_SIZE = 7500;
+var AUTH_VAULT_COUNT_KEY = 'SIKENDI_AUTH_VAULT_CHUNKS';
+var AUTH_VAULT_PREFIX = 'SIKENDI_AUTH_VAULT_';
+var AUTH_SESSION_SECRET_KEY = 'SIKENDI_SESSION_SECRET_V1';
+
+function getOrCreateAuthSessionSecret_(props) {
+  var existing = props.getProperty(AUTH_SESSION_SECRET_KEY);
+  if (existing && existing.length >= 32) {
+    return existing;
+  }
+  var generated = (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, '');
+  props.setProperty(AUTH_SESSION_SECRET_KEY, generated);
+  return generated;
+}
+
+function loadAuthVault_() {
+  var props = PropertiesService.getScriptProperties();
+  var sessionSecret = getOrCreateAuthSessionSecret_(props);
+  var chunkCount = Number(props.getProperty(AUTH_VAULT_COUNT_KEY) || '0');
+  if (!chunkCount || chunkCount <= 0) {
+    return {
+      ok: true,
+      accounts: [],
+      sessionSecret: sessionSecret,
+    };
+  }
+  var parts = [];
+  for (var i = 0; i < chunkCount; i++) {
+    var piece = props.getProperty(AUTH_VAULT_PREFIX + i);
+    if (piece !== null && piece !== undefined) {
+      parts.push(piece);
+    }
+  }
+  var raw = parts.join('');
+  var accounts = [];
+  if (raw) {
+    try {
+      var parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        accounts = parsed;
+      }
+    } catch (e) {
+      accounts = [];
+    }
+  }
+  return {
+    ok: true,
+    accounts: accounts,
+    sessionSecret: sessionSecret,
+  };
+}
+
+function saveAuthVault_(accounts, options) {
+  if (!Array.isArray(accounts)) {
+    return { ok: false, error: 'Daftar akun tidak valid untuk disimpan ke vault.' };
+  }
+  var lock = LockService.getScriptLock();
+  lock.waitLock(25000);
+  try {
+    var props = PropertiesService.getScriptProperties();
+    var sessionSecret = getOrCreateAuthSessionSecret_(props);
+    var serialized = JSON.stringify(accounts);
+    var prevCount = Number(props.getProperty(AUTH_VAULT_COUNT_KEY) || '0');
+    var nextCount = Math.ceil(serialized.length / AUTH_VAULT_CHUNK_SIZE);
+    var toSet = {};
+    toSet[AUTH_VAULT_COUNT_KEY] = String(nextCount);
+    for (var i = 0; i < nextCount; i++) {
+      toSet[AUTH_VAULT_PREFIX + i] = serialized.substring(
+        i * AUTH_VAULT_CHUNK_SIZE,
+        (i + 1) * AUTH_VAULT_CHUNK_SIZE
+      );
+    }
+    props.setProperties(toSet, false);
+    for (var j = nextCount; j < prevCount; j++) {
+      props.deleteProperty(AUTH_VAULT_PREFIX + j);
+    }
+
+    // Best-effort sync of non-sensitive public profile columns to Users_Roles_Units sheet
+    // (never writes passwords or password hashes to Google Sheets)
+    try {
+      var ss = getOrCreateSpreadsheet_(options);
+      var now = Utilities.formatDate(new Date(), 'Asia/Jakarta', 'yyyy-MM-dd HH:mm:ss') + ' WIB';
+      var publicRows = accounts.map(function (u) {
+        return {
+          id: u.id,
+          name: u.name,
+          email: u.email,
+          role: u.role,
+          positionLevel: u.positionLevel || '',
+          title: u.title || '',
+          unit: u.unit || '',
+          managedUnits: Array.isArray(u.managedUnits) ? u.managedUnits.join(', ') : '',
+          active: Boolean(u.active),
+          createdAt: u.createdAt || '',
+          updatedAt: now,
+        };
+      });
+      upsertRowsByKey_(
+        ss.getSheetByName(SHEET_CONFIG.USERS.name),
+        SHEET_CONFIG.USERS.headers,
+        'id',
+        publicRows
+      );
+    } catch (sheetErr) {
+      // Non-fatal: ScriptProperties vault is already persisted safely
+    }
+
+    return {
+      ok: true,
+      count: accounts.length,
+      sessionSecret: sessionSecret,
+    };
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 function jsonResponse_(obj) {

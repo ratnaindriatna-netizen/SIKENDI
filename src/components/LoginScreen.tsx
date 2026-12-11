@@ -71,27 +71,50 @@ const ROLE_OPTIONS: RoleOption[] = [
 ];
 
 export const LoginScreen: React.FC = () => {
-  const { loginWithCredentials } = useAppStore();
+  const { loginWithCredentials, loginWithGoogle } = useAppStore();
   const [selectedRole, setSelectedRole] = useState<UserRole>('admin_qr');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isGoogleSigningIn, setIsGoogleSigningIn] = useState(false);
 
   const activeRoleMeta =
     ROLE_OPTIONS.find((r) => r.role === selectedRole) ?? ROLE_OPTIONS[0];
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting || isGoogleSigningIn) return;
     setErrorMsg('');
     if (!email.trim() || !password.trim()) {
       setErrorMsg('Mohon masukkan email karyawan dan kata sandi resmi Anda.');
       return;
     }
     void unlockNotifAudio(false);
-    const res = loginWithCredentials(email, password, selectedRole);
-    if (!res.ok && res.error) {
-      setErrorMsg(res.error);
+    setIsSubmitting(true);
+    try {
+      const res = await loginWithCredentials(email.trim(), password, selectedRole);
+      if (!res.ok && res.error) {
+        setErrorMsg(res.error);
+      }
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleGoogleLogin = async () => {
+    if (isSubmitting || isGoogleSigningIn) return;
+    setErrorMsg('');
+    void unlockNotifAudio(false);
+    setIsGoogleSigningIn(true);
+    try {
+      const res = await loginWithGoogle();
+      if (!res.ok && res.error) {
+        setErrorMsg(res.error);
+      }
+    } finally {
+      setIsGoogleSigningIn(false);
     }
   };
 
@@ -311,10 +334,50 @@ export const LoginScreen: React.FC = () => {
 
               <button
                 type="submit"
-                className="btn-shimmer w-full inline-flex items-center justify-center gap-2 rounded-full bg-gradient-to-r from-[#0065A4] to-[#0284C7] hover:from-[#004E82] hover:to-[#0065A4] px-5 py-3 text-sm font-semibold text-white shadow-[0_8px_22px_rgba(0,101,164,0.3)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0065A4] focus-visible:ring-offset-2 transition-all whitespace-nowrap"
+                disabled={isSubmitting || isGoogleSigningIn}
+                className="btn-shimmer w-full inline-flex items-center justify-center gap-2 rounded-full bg-gradient-to-r from-[#0065A4] to-[#0284C7] hover:from-[#004E82] hover:to-[#0065A4] disabled:opacity-70 px-5 py-3 text-sm font-semibold text-white shadow-[0_8px_22px_rgba(0,101,164,0.3)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0065A4] focus-visible:ring-offset-2 transition-all whitespace-nowrap"
               >
-                <span>Masuk sebagai {activeRoleMeta.label}</span>
+                <span>
+                  {isSubmitting ? 'Memverifikasi akun...' : `Masuk sebagai ${activeRoleMeta.label}`}
+                </span>
                 <ArrowRight className="w-4 h-4" />
+              </button>
+
+              <div className="relative flex items-center py-1">
+                <div className="flex-grow border-t border-slate-200/80" />
+                <span className="mx-3 shrink-0 text-[11px] font-medium text-slate-400">
+                  atau sinkronisasi cloud lintas perangkat
+                </span>
+                <div className="flex-grow border-t border-slate-200/80" />
+              </div>
+
+              <button
+                type="button"
+                disabled={isSubmitting || isGoogleSigningIn}
+                onClick={handleGoogleLogin}
+                className="w-full inline-flex items-center justify-center gap-2.5 rounded-full border border-slate-200/90 bg-white/95 hover:bg-white hover:border-[#0065A4]/40 disabled:opacity-70 px-5 py-2.5 text-xs sm:text-sm font-semibold text-slate-800 shadow-2xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0065A4] transition-all"
+              >
+                <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                  <path
+                    fill="#4285F4"
+                    d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.3h6.45c-.28 1.48-1.12 2.74-2.38 3.58v2.98h3.85c2.25-2.07 3.57-5.12 3.57-8.59z"
+                  />
+                  <path
+                    fill="#34A853"
+                    d="M12 24c3.24 0 5.95-1.07 7.93-2.91l-3.85-2.98c-1.07.72-2.44 1.15-4.08 1.15-3.14 0-5.8-2.12-6.75-4.97H1.28v3.08C3.25 21.3 7.31 24 12 24z"
+                  />
+                  <path
+                    fill="#FBBC05"
+                    d="M5.25 14.29A7.18 7.18 0 0 1 4.87 12c0-.79.14-1.56.38-2.29V6.63H1.28A11.98 11.98 0 0 0 0 12c0 1.94.46 3.77 1.28 5.37l3.97-3.08z"
+                  />
+                  <path
+                    fill="#EA4335"
+                    d="M12 4.75c1.76 0 3.34.61 4.58 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0 7.31 0 3.25 2.7 1.28 6.63l3.97 3.08c.95-2.85 3.61-4.96 6.75-4.96z"
+                  />
+                </svg>
+                <span>
+                  {isGoogleSigningIn ? 'Menghubungkan Akun Google...' : 'Masuk dengan Google (Firebase Cloud)'}
+                </span>
               </button>
             </form>
           </div>
