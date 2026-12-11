@@ -55,7 +55,7 @@ function validateAppsScriptUrl(
       return {
         ok: false,
         error:
-          'Host URL tidak diizinkan. Hanya URL resmi Google Apps Script (https://script.google.com/macros/s/.../exec) yang diterima.',
+          'https://script.google.com/macros/s/AKfycbysmXLiNlGJXjH1J9bbRE-J-2y1AtCuU4odbpo1ugzn32-Vb2PktxqYWoQgHm48f9vf6g/exec',
       };
     }
     return { ok: true, url: parsed };
