@@ -19,6 +19,7 @@ import {
   RefreshCw,
   RotateCcw,
   Save,
+  Settings,
   ShieldAlert,
   Table2,
   Wifi,
@@ -28,6 +29,7 @@ import { motion } from 'motion/react';
 import { useAppStore } from '../context/AppStore';
 import { GAS_CODE_GS, GAS_INDEX_HTML } from '../data/gasTemplates';
 import { formatWibDateTime } from '../utils/wibTime';
+import { AdminDatabaseSettingsModal } from './AdminDatabaseSettingsModal';
 import { PageHeroBanner } from './PageHeroBanner';
 import { HorizontalScrollContainer } from './HorizontalScrollContainer';
 
@@ -159,6 +161,7 @@ export const DatabaseSyncView: React.FC = () => {
   } = useAppStore();
 
   const [activeTab, setActiveTab] = useState<SyncTab>('live');
+  const [adminModalOpen, setAdminModalOpen] = useState(false);
   const [webAppUrlInput, setWebAppUrlInput] = useState(syncConfig.webAppUrl);
   const [driveFolderIdInput, setDriveFolderIdInput] = useState(syncConfig.driveFolderId ?? '');
   const [spreadsheetIdInput, setSpreadsheetIdInput] = useState(syncConfig.spreadsheetId ?? '');
@@ -425,6 +428,16 @@ export const DatabaseSyncView: React.FC = () => {
         ]}
         actions={
           <div className="flex flex-wrap items-center gap-2">
+            {currentUser?.role === 'admin_qr' && (
+              <button
+                type="button"
+                onClick={() => setAdminModalOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-full bg-[#00A63E] hover:bg-[#008E34] border border-emerald-300/40 px-4 py-2 text-xs sm:text-sm font-bold text-white shadow-md transition-all whitespace-nowrap shrink-0"
+              >
+                <Settings className="w-4 h-4" />
+                <span>Pengaturan Admin &amp; Excel Master</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => void handleCopyCode('all')}
@@ -448,6 +461,7 @@ export const DatabaseSyncView: React.FC = () => {
           </div>
         }
       />
+      <AdminDatabaseSettingsModal open={adminModalOpen} onClose={() => setAdminModalOpen(false)} />
 
       {/* Apple iOS Segmented Sub-Tabs */}
       <HorizontalScrollContainer

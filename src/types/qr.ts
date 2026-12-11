@@ -605,6 +605,9 @@ export interface SyncLogEntry {
   status: 'success' | 'error';
   actorName: string;
   summary: string;
+  durationMs?: number;
+  endpointUrl?: string;
+  forceNoCache?: boolean;
   errorCode?: string;
   failedPayload?: boolean;
   retryOfId?: string;

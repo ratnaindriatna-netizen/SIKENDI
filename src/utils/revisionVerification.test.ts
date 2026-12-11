@@ -1567,4 +1567,107 @@ test('Revisi Cross-Device Sync & Zimbra Email Notifications: bundled GAS URL, Zi
   );
 });
 
+test('Master Penomoran MHKN dataset, Excel Master (.xlsx) builder, and Admin & Google Sheets modal', async () => {
+  const {
+    createMhknPenomoranDocuments,
+    MHKN_PENOMORAN_RECORDS,
+    MHKN_MASTER_SPO_LEGEND,
+  } = await import('../data/mhknMasterPenomoranData');
+  const { buildSikendiExcelMasterWorkbook } = await import('./excelMasterWorkbook');
+  const { OFFICIAL_UNIT_NAMES } = await import('../data/masterData');
+  const { createSeedUsers, createSeedUmands, createSeedAuditLogs } = await import('../data/seedData');
+  const XLSX = await import('xlsx');
+
+  assert.equal(MHKN_PENOMORAN_RECORDS.length, 247, 'Must include all 247 named MHKN spreadsheet documents');
+  assert.deepEqual([...MHKN_MASTER_SPO_LEGEND.origins], ['MHG', 'MHKN']);
+  assert.deepEqual([...MHKN_MASTER_SPO_LEGEND.validityStatuses], ['EXPIRED', 'BERLAKU']);
+
+  const docs = createMhknPenomoranDocuments();
+  assert.equal(docs.length, 247);
+
+  const officialUnitSet = new Set(OFFICIAL_UNIT_NAMES);
+  let releasedCount = 0;
+  for (const d of docs) {
+    assert.ok(d.title.trim().length > 0, `Doc ${d.id} must have non-empty title`);
+    assert.ok(d.docNumber.trim().length > 0, `Doc ${d.id} must have non-empty docNumber`);
+    assert.ok(officialUnitSet.has(d.unit), `Doc ${d.id} unit "${d.unit}" must be in OFFICIAL_UNIT_NAMES`);
+    assert.ok(Array.isArray(d.tags) && d.tags.length > 0, `Doc ${d.id} must have searchable tags`);
+    if (d.stage === 'evaluation') releasedCount++;
+  }
+  assert.equal(releasedCount, 48, 'Exactly 48 TRUE-flagged spreadsheet rows must map to released evaluation stage');
+
+  // Verify Excel Master (.xlsx) workbook structure, active formulas, and zero credential leaks
+  const seedUsers = createSeedUsers();
+  const wb = buildSikendiExcelMasterWorkbook({
+    documents: docs,
+    users: seedUsers,
+    umands: createSeedUmands(),
+    auditLogs: createSeedAuditLogs(),
+    webAppUrl: 'https://script.google.com/macros/s/test/exec',
+  });
+
+  const expectedSheets = [
+    'Dashboard_Ringkasan',
+    'Penomoran_Dokumen_MHKN',
+    'Master_Dokumen_Regulasi',
+    'Users_Roles_Units',
+    'Proses_Persetujuan_TTD_Manual',
+    'Hasil_Review_QR',
+    'Metadata_Berkas_Word_PDF',
+    'Data_ControlCopy_Portal_UMAN',
+    'Riwayat_Revisi_Audit_Trail',
+    'Referensi_Master_SPO',
+    'Panduan_&_Kode_Sync',
+  ];
+  for (const sheetName of expectedSheets) {
+    assert.ok(wb.SheetNames.includes(sheetName), `Workbook must contain sheet "${sheetName}"`);
+  }
+
+  // Dashboard formulas exist
+  const dashSheet = wb.Sheets['Dashboard_Ringkasan'];
+  assert.equal(dashSheet['B6']?.f, 'COUNTA(Master_Dokumen_Regulasi!A2:A5000)');
+  assert.equal(dashSheet['B7']?.f, 'COUNTA(Penomoran_Dokumen_MHKN!B2:B5000)');
+
+  // Users sheet must NEVER contain plaintext password, passwordHash, or passwordSalt
+  const usersJson = JSON.stringify(XLSX.utils.sheet_to_json(wb.Sheets['Users_Roles_Units']));
+  for (const u of seedUsers) {
+    if (u.password) {
+      assert.equal(
+        usersJson.includes(u.password),
+        false,
+        'Excel Master Users_Roles_Units sheet must NEVER export user passwords'
+      );
+    }
+  }
+  assert.equal(usersJson.includes('passwordHash'), false);
+
+  // Verify AdminDatabaseSettingsModal wiring & admin_qr guard
+  const modalSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/AdminDatabaseSettingsModal.tsx'),
+    'utf8'
+  );
+  const layoutSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/LayoutShell.tsx'),
+    'utf8'
+  );
+  const syncViewSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/DatabaseSyncView.tsx'),
+    'utf8'
+  );
+  const appStoreSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/context/AppStore.tsx'),
+    'utf8'
+  );
+
+  assert.ok(modalSrc.includes('Pengaturan Admin &amp; Database Google Sheets'));
+  assert.ok(modalSrc.includes('Download Excel Master (.xlsx)'));
+  assert.ok(modalSrc.includes('Paksa Tarik (Anti-Cache)'));
+  assert.ok(modalSrc.includes('Riwayat Log Sinkronisasi Terakhir (20)'));
+  assert.ok(modalSrc.includes("currentUser.role !== 'admin_qr'"), 'Modal must guard admin_qr role');
+  assert.ok(layoutSrc.includes('AdminDatabaseSettingsModal'));
+  assert.ok(syncViewSrc.includes('AdminDatabaseSettingsModal'));
+  assert.ok(appStoreSrc.includes('createMhknPenomoranDocuments'));
+});
+
+
 

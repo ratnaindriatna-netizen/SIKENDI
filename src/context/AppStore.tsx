@@ -61,6 +61,7 @@ import {
   createSeedUmands,
   createSeedUsers,
 } from '../data/seedData';
+import { createMhknPenomoranDocuments } from '../data/mhknMasterPenomoranData';
 import {
   DIREKTUR_READONLY_MESSAGE,
   PENDING_DOC_NUMBER_LABEL,
@@ -155,6 +156,7 @@ const currentWibToday = (): string => getWibDateKey(getServerSyncedNow());
 
 const STORAGE_KEY = 'mhkn_qr_portal_state_v3';
 const LEGACY_STORAGE_KEYS = ['mhkn_qr_portal_state_v2', 'meddoc_qr_portal_state_v1'];
+const MHKN_PENOMORAN_MERGED_KEY = 'mhkn_master_penomoran_imported_v1';
 
 export type DocBinarySlot =
   | 'draft_word'
@@ -612,9 +614,14 @@ interface AppStoreValue {
   saveSyncConfig: (partial: Partial<SyncConfig>) => Promise<{ ok: boolean; error?: string }>;
   syncWithGoogleAppsScript: (
     direction: 'test' | 'push' | 'pull',
-    retryOfId?: string
+    retryOfId?: string,
+    options?: { forceNoCache?: boolean }
   ) => Promise<{ ok: boolean; message: string }>;
   retryFailedSync: (logId?: string) => Promise<{ ok: boolean; message: string }>;
+  clearSyncLogs: () => void;
+  importDocumentsFromSpreadsheet: (
+    incomingDocs: HospitalDocument[]
+  ) => { ok: boolean; added: number; updated: number; total: number; error?: string };
   resetDemoData: () => void;
 }
 
@@ -709,6 +716,14 @@ function normalizePersistedUser(u: UserAccount): UserAccount {
   return sealed;
 }
 
+function mergeMhknPenomoranDataset(existingDocs: HospitalDocument[]): HospitalDocument[] {
+  const existingIds = new Set(existingDocs.map((d) => d.id));
+  const mhknDocs = createMhknPenomoranDocuments()
+    .map(normalizeDocument)
+    .filter((d) => !existingIds.has(d.id));
+  return [...existingDocs, ...mhknDocs];
+}
+
 function loadInitialState(): PersistedState {
   try {
     const rawCurrent = window.localStorage.getItem(STORAGE_KEY);
@@ -723,9 +738,20 @@ function loadInitialState(): PersistedState {
             migratedUsers.splice(1, 0, sealUserAccountCredentials(seedDir));
           }
         }
+        let normalizedDocs = parsed.documents.map(normalizeDocument);
+        const alreadyMerged = window.localStorage.getItem(MHKN_PENOMORAN_MERGED_KEY) === '1';
+        const hasAnyMhknReg = normalizedDocs.some((d) => d.id.startsWith('mhkn-reg-'));
+        if (!alreadyMerged && !hasAnyMhknReg) {
+          normalizedDocs = mergeMhknPenomoranDataset(normalizedDocs);
+          try {
+            window.localStorage.setItem(MHKN_PENOMORAN_MERGED_KEY, '1');
+          } catch {
+            // ignore storage quota errors
+          }
+        }
         return {
           users: migratedUsers,
-          documents: parsed.documents.map(normalizeDocument),
+          documents: normalizedDocs,
           masterUnits:
             Array.isArray(parsed.masterUnits) && parsed.masterUnits.length > 0
               ? parsed.masterUnits
@@ -762,9 +788,15 @@ function loadInitialState(): PersistedState {
     // Fallback cleanly to fresh seed state
   }
 
+  try {
+    window.localStorage.setItem(MHKN_PENOMORAN_MERGED_KEY, '1');
+  } catch {
+    // ignore storage errors
+  }
+
   return {
     users: createSeedUsers().map((u) => sealUserAccountCredentials(u)),
-    documents: createSeedDocuments().map(normalizeDocument),
+    documents: mergeMhknPenomoranDataset(createSeedDocuments().map(normalizeDocument)),
     masterUnits: DEFAULT_MASTER_UNITS,
     pokjaFiles: [],
     umands: createSeedUmands(),
@@ -6238,10 +6270,12 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   );
 
   const syncWithGoogleAppsScript: AppStoreValue['syncWithGoogleAppsScript'] = useCallback(
-    async (direction, retryOfId) => {
+    async (direction, retryOfId, options) => {
       if (guardDirekturMutation()) {
         return { ok: false, message: DIREKTUR_READONLY_MESSAGE };
       }
+      const startedAt = Date.now();
+      const forceNoCache = Boolean(options?.forceNoCache);
       const nowLabel = currentUtcTimestamp();
       const webAppUrl = state.syncConfig.webAppUrl.trim();
       if (!webAppUrl) {
@@ -6251,6 +6285,8 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           timestamp: nowLabel,
           direction,
           status: 'error',
+          durationMs: Date.now() - startedAt,
+          forceNoCache,
           errorCode: 'MISSING_URL',
           failedPayload: direction === 'push',
           retryOfId,
@@ -6306,7 +6342,6 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           const MAX_FILES = 6;
           for (const doc of state.documents) {
             if (filesToArchive.length >= MAX_FILES) break;
-            // Prioritize signed PDF scan if available and not yet archived
             if (doc.signedPdfFileName && !doc.signedDriveFileId) {
               const raw =
                 doc.signedPdfBase64 ||
@@ -6346,12 +6381,22 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           }
         }
 
-        const res = await fetch('/api/gas-sync', {
+        const endpointUrl = forceNoCache
+          ? `/api/gas-sync?_nc=${Date.now()}`
+          : '/api/gas-sync';
+
+        const res = await fetch(endpointUrl, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          cache: forceNoCache ? 'no-store' : 'default',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(forceNoCache ? { 'Cache-Control': 'no-cache' } : {}),
+          },
           body: JSON.stringify({
             webAppUrl,
             action: direction,
+            forceNoCache,
+            cacheBust: forceNoCache ? Date.now() : undefined,
             actorName: currentUser?.name ?? 'Admin QR',
             actorRole: currentUser?.role ?? 'kanit',
             actorUnit: currentUser?.unit ?? 'QR',
@@ -6381,12 +6426,15 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           throw err;
         }
 
+        const durationMs = Date.now() - startedAt;
         const msg =
           payload.message ||
           (direction === 'test'
             ? `Koneksi Google Sheets "${payload.spreadsheetName ?? state.syncConfig.spreadsheetName}" berhasil.`
             : direction === 'pull'
-            ? 'Data terbaru berhasil dibaca dari Google Sheets.'
+            ? forceNoCache
+              ? 'Paksa Tarik (Anti-Cache) berhasil membaca data terbaru dari Google Sheets.'
+              : 'Data terbaru berhasil dibaca dari Google Sheets.'
             : 'Sinkronisasi 7 tabel database ke Google Sheets & Google Drive berhasil.');
 
         const logEntry: SyncLogEntry = {
@@ -6394,6 +6442,9 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           timestamp: nowLabel,
           direction,
           status: 'success',
+          durationMs,
+          endpointUrl: webAppUrl,
+          forceNoCache,
           retryOfId,
           actorName: currentUser?.name ?? 'Admin QR',
           summary: retryOfId ? `[Sinkron Ulang Berhasil] ${msg}` : msg,
@@ -6468,6 +6519,9 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           timestamp: nowLabel,
           direction,
           status: 'error',
+          durationMs: Date.now() - startedAt,
+          endpointUrl: webAppUrl,
+          forceNoCache,
           errorCode,
           failedPayload: direction === 'push',
           retryOfId,
@@ -6504,6 +6558,89 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       return syncWithGoogleAppsScript(targetLog.direction === 'test' ? 'push' : targetLog.direction, targetLog.id);
     },
     [state.syncLogs, syncWithGoogleAppsScript, addToast]
+  );
+
+  const clearSyncLogs = useCallback(() => {
+    if (guardDirekturMutation()) return;
+    setState((prev) => ({
+      ...prev,
+      syncLogs: [],
+    }));
+    addToast({
+      type: 'info',
+      title: 'Riwayat Log Dibersihkan',
+      description: 'Daftar log sinkronisasi terakhir telah dikosongkan.',
+    });
+  }, [addToast, guardDirekturMutation]);
+
+  const importDocumentsFromSpreadsheet: AppStoreValue['importDocumentsFromSpreadsheet'] = useCallback(
+    (incomingDocs) => {
+      if (guardDirekturMutation()) {
+        return { ok: false, added: 0, updated: 0, total: state.documents.length, error: DIREKTUR_READONLY_MESSAGE };
+      }
+      if (!currentUser || currentUser.role !== 'admin_qr') {
+        const errMsg = 'Hanya Admin QR yang berwenang mengimpor data spreadsheet ke database dokumen.';
+        addToast({ type: 'error', title: 'Akses Ditolak', description: errMsg });
+        return { ok: false, added: 0, updated: 0, total: state.documents.length, error: errMsg };
+      }
+      if (!Array.isArray(incomingDocs) || incomingDocs.length === 0) {
+        const errMsg = 'File spreadsheet tidak berisi baris dokumen yang valid untuk diimpor.';
+        addToast({ type: 'warning', title: 'Data Kosong', description: errMsg });
+        return { ok: false, added: 0, updated: 0, total: state.documents.length, error: errMsg };
+      }
+
+      const normalizedIncoming = incomingDocs.map(normalizeDocument);
+      let added = 0;
+      let updated = 0;
+
+      setState((prev) => {
+        const nextDocs = [...prev.documents];
+        const byId = new Map(nextDocs.map((d, idx) => [d.id, idx]));
+        const byTitleAndNum = new Map(
+          nextDocs.map((d, idx) => [`${d.title.toLowerCase()}::${d.docNumber.toLowerCase()}`, idx])
+        );
+
+        for (const doc of normalizedIncoming) {
+          const existingIdx =
+            byId.get(doc.id) ??
+            byTitleAndNum.get(`${doc.title.toLowerCase()}::${doc.docNumber.toLowerCase()}`);
+          if (existingIdx !== undefined) {
+            nextDocs[existingIdx] = {
+              ...nextDocs[existingIdx],
+              docNumber: doc.docNumber,
+              category: doc.category,
+              unit: doc.unit,
+              version: doc.version,
+              description: doc.description,
+              additionalNotes: doc.additionalNotes ?? nextDocs[existingIdx].additionalNotes,
+              effectiveDate: doc.effectiveDate,
+              expiryDate: doc.expiryDate,
+              tags: Array.from(new Set([...(nextDocs[existingIdx].tags || []), ...(doc.tags || [])])),
+            };
+            updated++;
+          } else {
+            byId.set(doc.id, nextDocs.length);
+            byTitleAndNum.set(`${doc.title.toLowerCase()}::${doc.docNumber.toLowerCase()}`, nextDocs.length);
+            nextDocs.push(doc);
+            added++;
+          }
+        }
+
+        return {
+          ...prev,
+          documents: nextDocs,
+        };
+      });
+
+      const total = state.documents.length + added;
+      addToast({
+        type: 'success',
+        title: 'Impor Spreadsheet Berhasil',
+        description: `${added} dokumen baru ditambahkan, ${updated} dokumen diperbarui ke database SiKENDI.`,
+      });
+      return { ok: true, added, updated, total };
+    },
+    [currentUser, state.documents.length, addToast, guardDirekturMutation]
   );
 
   const openDocumentById = useCallback(
@@ -6739,7 +6876,7 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     if (!currentUser || currentUser.role !== 'admin_qr') return;
     const fresh: PersistedState = {
       users: state.users.length > 0 ? state.users : createSeedUsers().map((u) => sealUserAccountCredentials(u)),
-      documents: createSeedDocuments(),
+      documents: mergeMhknPenomoranDataset(createSeedDocuments().map(normalizeDocument)),
       masterUnits: DEFAULT_MASTER_UNITS,
       pokjaFiles: [],
       umands: createSeedUmands(),
@@ -6857,6 +6994,8 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     saveSyncConfig,
     syncWithGoogleAppsScript,
     retryFailedSync,
+    clearSyncLogs,
+    importDocumentsFromSpreadsheet,
     resetDemoData,
   };
 

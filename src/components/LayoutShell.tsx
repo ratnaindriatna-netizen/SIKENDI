@@ -14,6 +14,7 @@ import {
   RotateCcw,
   ScrollText,
   Search,
+  Settings,
   ShieldCheck,
   Users,
   X,
@@ -21,6 +22,7 @@ import {
 import { useAppStore } from '../context/AppStore';
 import { canAccessModule } from '../utils/documentLogic';
 import type { MainModule, UserRole } from '../types/qr';
+import { AdminDatabaseSettingsModal } from './AdminDatabaseSettingsModal';
 import { CommandPaletteModal } from './CommandPaletteModal';
 import { LeftNotificationPanel } from './LeftNotificationPanel';
 import { MayapadaLogo, MayapadaWingMark } from './MayapadaLogo';
@@ -111,6 +113,7 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({ children }) => {
   } = useAppStore();
 
   const [cmdOpen, setCmdOpen] = useState(false);
+  const [adminDbOpen, setAdminDbOpen] = useState(false);
   const [leftPanelOpen, setLeftPanelOpen] = useState(false);
   const [leftUnreadCount, setLeftUnreadCount] = useState(0);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -547,6 +550,22 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({ children }) => {
               )}
             </div>
 
+            {currentUser.role === 'admin_qr' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setLeftPanelOpen(false);
+                  setCmdOpen(false);
+                  setAdminDbOpen(true);
+                }}
+                aria-label="Pengaturan Admin & Database Google Sheets"
+                className="inline-flex items-center gap-1.5 h-9 px-2.5 xl:px-3.5 rounded-full border border-[#00A63E]/30 bg-emerald-50/90 text-[#008532] hover:bg-emerald-100/90 hover:border-[#00A63E]/50 text-xs font-bold shadow-2xs transition-all whitespace-nowrap shrink-0"
+              >
+                <Settings className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden xl:inline">Pengaturan Admin</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => {
@@ -651,6 +670,7 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({ children }) => {
       </nav>
 
       <CommandPaletteModal open={cmdOpen} onClose={() => setCmdOpen(false)} />
+      <AdminDatabaseSettingsModal open={adminDbOpen} onClose={() => setAdminDbOpen(false)} />
       <LeftNotificationPanel
         panelOpen={leftPanelOpen}
         onPanelOpenChange={setLeftPanelOpen}
