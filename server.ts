@@ -27,6 +27,13 @@ import {
   setNoStoreSecurityHeaders,
   setSessionCookie,
 } from './src/server/httpAuth.ts';
+import { BUNDLED_SYNC_CONFIG } from './src/config/bundledSyncConfig.ts';
+import {
+  dispatchZimbraNotificationEmail,
+  getEmailTransportStatus,
+  type EmailNotificationCategory,
+  type EmailNotificationItemSummary,
+} from './src/server/emailNotifier.ts';
 
 const VALID_ROLES = new Set<UserRole>(['admin_qr', 'kanit', 'kadep', 'kadiv', 'direktur']);
 const VALID_CATEGORIES = new Set<DocumentCategory>([
@@ -621,12 +628,12 @@ async function createServer() {
   const SYNC_CONFIG_FILE = path.join(SYNC_CONFIG_DIR, 'sikendi-sync-config.json');
 
   const DEFAULT_SERVER_SYNC_CONFIG: PersistedSyncConfig = {
-    webAppUrl: (process.env.GAS_WEB_APP_URL ?? '').trim(),
-    spreadsheetId: (process.env.GAS_SPREADSHEET_ID ?? '').trim(),
-    spreadsheetName: 'DB_SIKENDI_Mayapada_Hospital_Kuningan',
-    driveFolderId: (process.env.GAS_DRIVE_FOLDER_ID ?? '').trim(),
-    driveFolderName: 'Arsip_Dokumen_SIKENDI_MHKN',
-    autoSyncOnChange: false,
+    webAppUrl: (process.env.GAS_WEB_APP_URL ?? '').trim() || BUNDLED_SYNC_CONFIG.webAppUrl,
+    spreadsheetId: (process.env.GAS_SPREADSHEET_ID ?? '').trim() || BUNDLED_SYNC_CONFIG.spreadsheetId,
+    spreadsheetName: BUNDLED_SYNC_CONFIG.spreadsheetName,
+    driveFolderId: (process.env.GAS_DRIVE_FOLDER_ID ?? '').trim() || BUNDLED_SYNC_CONFIG.driveFolderId,
+    driveFolderName: BUNDLED_SYNC_CONFIG.driveFolderName,
+    autoSyncOnChange: BUNDLED_SYNC_CONFIG.autoSyncOnChange,
     lastSyncStatus: 'idle',
   };
 
@@ -756,11 +763,113 @@ async function createServer() {
     }
   });
 
+  const VALID_EMAIL_CATEGORIES = new Set<EmailNotificationCategory>([
+    'expired',
+    'near_expired',
+    'perlu_review',
+    'dokumen_masuk',
+    'waiting_approval',
+    'dikembalikan',
+    'disetujui',
+    'digest',
+    'test',
+  ]);
+
+  app.get('/api/notifications/email/status', (_req, res) => {
+    setNoStoreSecurityHeaders(res);
+    const persisted = readPersistedSyncConfig();
+    return res.json({
+      ok: true,
+      status: getEmailTransportStatus(persisted.webAppUrl),
+    });
+  });
+
   app.post('/api/gas-sync', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
 
     const actorRole = typeof req.body?.actorRole === 'string' ? req.body.actorRole.trim() : '';
+    const action = typeof req.body?.action === 'string' ? req.body.action.trim() : '';
+    const persisted = readPersistedSyncConfig();
+    const requestedUrl =
+      typeof req.body?.webAppUrl === 'string' && req.body.webAppUrl.trim()
+        ? req.body.webAppUrl.trim()
+        : persisted.webAppUrl || (process.env.GAS_WEB_APP_URL ?? '').trim() || BUNDLED_SYNC_CONFIG.webAppUrl;
+
+    if (action === 'email_status') {
+      if (!VALID_ROLES.has(actorRole as UserRole)) {
+        return res.status(403).json({
+          ok: false,
+          errorCode: 'FORBIDDEN_ROLE',
+          error: 'Akses ditolak. Peran pengguna tidak valid.',
+        });
+      }
+      return res.status(200).json({
+        ok: true,
+        status: getEmailTransportStatus(requestedUrl),
+      });
+    }
+
+    if (action === 'send_email') {
+      if (!VALID_ROLES.has(actorRole as UserRole)) {
+        return res.status(403).json({
+          ok: false,
+          errorCode: 'FORBIDDEN_ROLE',
+          error: 'Akses pengiriman notifikasi email ditolak. Peran pengguna tidak valid.',
+        });
+      }
+      const emailBody =
+        req.body?.email && typeof req.body.email === 'object'
+          ? (req.body.email as Record<string, unknown>)
+          : {};
+      const rawCategory =
+        typeof emailBody.category === 'string' ? emailBody.category.trim() : 'digest';
+      const category: EmailNotificationCategory = VALID_EMAIL_CATEGORIES.has(
+        rawCategory as EmailNotificationCategory
+      )
+        ? (rawCategory as EmailNotificationCategory)
+        : 'digest';
+      const items: EmailNotificationItemSummary[] = Array.isArray(emailBody.items)
+        ? emailBody.items
+            .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+            .slice(0, 20)
+            .map((item) => ({
+              docNumber: typeof item.docNumber === 'string' ? item.docNumber : undefined,
+              docTitle: typeof item.docTitle === 'string' ? item.docTitle : 'Dokumen Regulasi MHKN',
+              unit: typeof item.unit === 'string' ? item.unit : undefined,
+              categoryLabel: typeof item.categoryLabel === 'string' ? item.categoryLabel : undefined,
+              statusLabel: typeof item.statusLabel === 'string' ? item.statusLabel : undefined,
+              actorName: typeof item.actorName === 'string' ? item.actorName : undefined,
+              detail: typeof item.detail === 'string' ? item.detail : undefined,
+            }))
+        : [];
+
+      const result = await dispatchZimbraNotificationEmail({
+        to: typeof emailBody.to === 'string' ? emailBody.to : undefined,
+        category,
+        subject: typeof emailBody.subject === 'string' ? emailBody.subject : undefined,
+        headline:
+          typeof emailBody.headline === 'string' && emailBody.headline.trim()
+            ? emailBody.headline
+            : 'Notifikasi Dokumen SiKENDI MHKN',
+        summaryText:
+          typeof emailBody.summaryText === 'string' && emailBody.summaryText.trim()
+            ? emailBody.summaryText
+            : 'Terdapat pembaruan status dokumen pada SiKENDI Mayapada Hospital Kuningan.',
+        actorName: typeof req.body?.actorName === 'string' ? req.body.actorName.slice(0, 120) : undefined,
+        actorRole,
+        actorUnit: typeof req.body?.actorUnit === 'string' ? req.body.actorUnit.slice(0, 60) : undefined,
+        items,
+        portalUrl: typeof emailBody.portalUrl === 'string' ? emailBody.portalUrl : undefined,
+        gasWebAppUrl: requestedUrl,
+        clientIp: getClientIp(req),
+      });
+
+      return res
+        .status(result.ok ? 200 : result.errorCode === 'RATE_LIMITED' ? 429 : 502)
+        .json(result);
+    }
+
     if (actorRole !== 'admin_qr') {
       return res.status(403).json({
         ok: false,
@@ -769,13 +878,6 @@ async function createServer() {
       });
     }
 
-    const persisted = readPersistedSyncConfig();
-    const requestedUrl =
-      typeof req.body?.webAppUrl === 'string' && req.body.webAppUrl.trim()
-        ? req.body.webAppUrl.trim()
-        : persisted.webAppUrl || (process.env.GAS_WEB_APP_URL ?? '').trim();
-
-    const action = req.body?.action;
     if (action !== 'test' && action !== 'push' && action !== 'pull') {
       return res.status(400).json({
         ok: false,

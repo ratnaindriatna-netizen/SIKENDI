@@ -56,6 +56,7 @@ import {
 import { KebijakanOfficialPreview } from './KebijakanOfficialPreview';
 import { FormalListEditor } from './FormalListEditor';
 import { HorizontalScrollContainer } from '../HorizontalScrollContainer';
+import { MissingFieldsJumpMenu, focusDocumentFormField } from './MissingFieldsJumpMenu';
 import { getServerSyncedNow } from '../../hooks/useServerWibClock';
 import { getWibDateKey } from '../../utils/wibTime';
 
@@ -250,6 +251,62 @@ export const KebijakanBuilderForm: React.FC<KebijakanBuilderFormProps> = ({
     setRelatedUnits(unit);
   }, [unit, unitApprover, isEditMode]);
 
+  const liveValidation = useMemo(
+    () =>
+      validateKebijakanFormForReview({
+        title,
+        picInputName,
+        issueDate,
+        effectiveDate,
+        lastReviewDate,
+        replacesTitle,
+        replacesDate: isNilValue(replacesTitle) ? 'Nil' : replacesDate,
+        preparedName,
+        preparedTitle,
+        reviewedName,
+        reviewedTitle,
+        approvedName,
+        approvedTitle,
+        policyStatement,
+        purpose,
+        scope,
+        definition,
+        responsibility,
+        procedure,
+        relatedUnits,
+        tagsText,
+        isAdminQr,
+        numberingMode,
+        manualDocNumber,
+      }),
+    [
+      title,
+      picInputName,
+      issueDate,
+      effectiveDate,
+      lastReviewDate,
+      replacesTitle,
+      replacesDate,
+      preparedName,
+      preparedTitle,
+      reviewedName,
+      reviewedTitle,
+      approvedName,
+      approvedTitle,
+      policyStatement,
+      purpose,
+      scope,
+      definition,
+      responsibility,
+      procedure,
+      relatedUnits,
+      tagsText,
+      isAdminQr,
+      numberingMode,
+      manualDocNumber,
+    ]
+  );
+
   const missingKeySet = useMemo(
     () => new Set(missingFields.map((item) => item.key)),
     [missingFields]
@@ -263,13 +320,42 @@ export const KebijakanBuilderForm: React.FC<KebijakanBuilderFormProps> = ({
       riwayat: 0,
       pratinjau: 0,
     };
-    for (const item of missingFields) {
+    const source = missingFields.length > 0 ? missingFields : liveValidation.missingFields;
+    for (const item of source) {
       if (item.step === 'identitas' || item.step === 'persetujuan' || item.step === 'isi') {
         counts[item.step] += 1;
       }
     }
     return counts;
-  }, [missingFields]);
+  }, [missingFields, liveValidation.missingFields]);
+
+  const kebijakanStepLabels = useMemo(
+    () => ({
+      identitas: 'Tab A · Identitas Kebijakan',
+      persetujuan: 'Tab B · Pengesahan Manual',
+      isi: 'Tab C · Isi Kebijakan',
+    }),
+    []
+  );
+
+  const jumpToField = (field: MissingRequiredField) => {
+    if (field.step === 'identitas' || field.step === 'persetujuan' || field.step === 'isi') {
+      setActiveStep(field.step);
+    }
+    focusDocumentFormField(field.key);
+  };
+
+  const jumpToIncompleteStep = (
+    step: 'identitas' | 'persetujuan' | 'isi' | 'berkas',
+    firstField?: MissingRequiredField
+  ) => {
+    if (step === 'identitas' || step === 'persetujuan' || step === 'isi') {
+      setActiveStep(step);
+    }
+    if (firstField) {
+      focusDocumentFormField(firstField.key);
+    }
+  };
 
   const clearFieldError = (key: string) => {
     setMissingFields((prev) => {
@@ -790,46 +876,29 @@ export const KebijakanBuilderForm: React.FC<KebijakanBuilderFormProps> = ({
 
   return (
     <div className="space-y-5">
-      {/* Validation Summary Banner when submission blocked */}
+      {/* Validation Summary Banner with 1-Click Jump Menu when submission blocked */}
       {formError && (
-        <div
-          role="alert"
-          className="rounded-2xl border border-rose-300 bg-rose-50/95 p-4 text-xs text-rose-800 space-y-2 shadow-xs"
-        >
-          <div className="flex items-start gap-2.5">
-            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-            <div className="space-y-1.5 flex-1">
+        missingFields.length > 0 ? (
+          <MissingFieldsJumpMenu
+            missingFields={missingFields}
+            stepLabels={kebijakanStepLabels}
+            activeStep={activeStep}
+            variant="error"
+            headline={formError}
+            onJumpToStep={jumpToIncompleteStep}
+            onJumpToField={jumpToField}
+          />
+        ) : (
+          <div
+            role="alert"
+            className="rounded-2xl border border-rose-300 bg-rose-50/95 p-4 text-xs text-rose-800 shadow-xs"
+          >
+            <div className="flex items-start gap-2.5">
+              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
               <p className="font-bold text-rose-900">{formError}</p>
-              {missingFields.length > 0 && (
-                <div>
-                  <p className="font-semibold text-rose-800 mb-1">
-                    Field wajib yang belum dilengkapi ({missingFields.length}):
-                  </p>
-                  <div className="flex flex-wrap gap-1.5">
-                    {missingFields.map((field) => (
-                      <button
-                        key={field.key}
-                        type="button"
-                        onClick={() => {
-                          if (
-                            field.step === 'identitas' ||
-                            field.step === 'persetujuan' ||
-                            field.step === 'isi'
-                          ) {
-                            setActiveStep(field.step);
-                          }
-                        }}
-                        className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-100 transition-colors"
-                      >
-                        <span>• {field.label}</span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
             </div>
           </div>
-        </div>
+        )
       )}
 
       {/* 5-Section Step Navigation */}
@@ -886,7 +955,7 @@ export const KebijakanBuilderForm: React.FC<KebijakanBuilderFormProps> = ({
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-            <div className="lg:col-span-2">
+            <div data-field-key="title" className="lg:col-span-2">
               <label htmlFor="keb-title" className="block text-xs font-semibold text-slate-700">
                 Judul Kebijakan <span className="text-rose-600">*</span>
               </label>
@@ -911,7 +980,7 @@ export const KebijakanBuilderForm: React.FC<KebijakanBuilderFormProps> = ({
               )}
             </div>
 
-            <div>
+            <div data-field-key="picInputName">
               <label htmlFor="keb-pic" className="block text-xs font-bold text-slate-800">
                 PIC PENGINPUT DOKUMEN <span className="text-rose-600">*</span>
               </label>
@@ -983,7 +1052,7 @@ export const KebijakanBuilderForm: React.FC<KebijakanBuilderFormProps> = ({
                       {autoPreview.docNumber}
                     </div>
                   ) : (
-                    <>
+                    <div data-field-key="manualDocNumber">
                       <input
                         type="text"
                         value={manualDocNumber}
@@ -1002,7 +1071,7 @@ export const KebijakanBuilderForm: React.FC<KebijakanBuilderFormProps> = ({
                           Nomor Dokumen wajib diisi pada mode manual.
                         </p>
                       )}
-                    </>
+                    </div>
                   )}
                 </>
               ) : (
@@ -1030,7 +1099,7 @@ export const KebijakanBuilderForm: React.FC<KebijakanBuilderFormProps> = ({
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <div>
+            <div data-field-key="issueDate">
               <label htmlFor="keb-issue" className="block text-xs font-semibold text-slate-700">
                 Tanggal Terbit <span className="text-rose-600">*</span>
               </label>
@@ -1053,7 +1122,7 @@ export const KebijakanBuilderForm: React.FC<KebijakanBuilderFormProps> = ({
                 </p>
               )}
             </div>
-            <div>
+            <div data-field-key="effectiveDate">
               <label htmlFor="keb-effective" className="block text-xs font-semibold text-slate-700">
                 Tanggal Efektif (Baru) <span className="text-rose-600">*</span>
               </label>
@@ -1283,6 +1352,7 @@ export const KebijakanBuilderForm: React.FC<KebijakanBuilderFormProps> = ({
               </div>
               <input
                 id="keb-replaces-title"
+                data-field-key="replacesTitle"
                 type="text"
                 value={replacesTitle}
                 onChange={(e) => {
@@ -1314,7 +1384,7 @@ export const KebijakanBuilderForm: React.FC<KebijakanBuilderFormProps> = ({
                 )
               )}
             </div>
-            <div>
+            <div data-field-key="replacesDate">
               <div className="flex items-center justify-between gap-2">
                 <label htmlFor="keb-replaces-date" className="block text-xs font-semibold text-slate-700">
                   Tanggal Efektif Dokumen (Lama) <span className="text-rose-600">*</span>
@@ -1372,7 +1442,7 @@ export const KebijakanBuilderForm: React.FC<KebijakanBuilderFormProps> = ({
                 </>
               )}
             </div>
-            <div>
+            <div data-field-key="lastReviewDate">
               <label htmlFor="keb-last-review" className="block text-xs font-semibold text-slate-700">
                 Tanggal Terakhir Review <span className="text-rose-600">*</span>
               </label>
@@ -1397,7 +1467,7 @@ export const KebijakanBuilderForm: React.FC<KebijakanBuilderFormProps> = ({
             </div>
           </div>
 
-          <div>
+          <div data-field-key="tags">
             <label htmlFor="keb-tags" className="block text-xs font-semibold text-slate-700">
               Kata Kunci Pencarian (pisahkan dengan koma) <span className="text-rose-600">*</span>
             </label>
@@ -1450,7 +1520,7 @@ export const KebijakanBuilderForm: React.FC<KebijakanBuilderFormProps> = ({
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <div className="rounded-2xl border border-slate-200/90 bg-white/80 p-4 space-y-3">
               <span className="text-xs font-bold text-[#0065A4]">1. Disiapkan oleh (Unit)</span>
-              <div>
+              <div data-field-key="preparedName">
                 <label className="block text-[11px] font-semibold text-slate-600">
                   Nama Lengkap <span className="text-rose-600">*</span>
                 </label>
@@ -1470,7 +1540,7 @@ export const KebijakanBuilderForm: React.FC<KebijakanBuilderFormProps> = ({
                   <p className="mt-1 text-[11px] font-medium text-rose-600">Nama penyusun wajib diisi.</p>
                 )}
               </div>
-              <div>
+              <div data-field-key="preparedTitle">
                 <label className="block text-[11px] font-semibold text-slate-600">
                   Jabatan <span className="text-rose-600">*</span>
                 </label>
@@ -1494,7 +1564,7 @@ export const KebijakanBuilderForm: React.FC<KebijakanBuilderFormProps> = ({
 
             <div className="rounded-2xl border border-slate-200/90 bg-white/80 p-4 space-y-3">
               <span className="text-xs font-bold text-[#0065A4]">2. Ditinjau oleh (Kadep / Kadiv)</span>
-              <div>
+              <div data-field-key="reviewedName">
                 <label className="block text-[11px] font-semibold text-slate-600">
                   Nama Lengkap <span className="text-rose-600">*</span>
                 </label>
@@ -1515,7 +1585,7 @@ export const KebijakanBuilderForm: React.FC<KebijakanBuilderFormProps> = ({
                   <p className="mt-1 text-[11px] font-medium text-rose-600">Nama peninjau wajib diisi.</p>
                 )}
               </div>
-              <div>
+              <div data-field-key="reviewedTitle">
                 <label className="block text-[11px] font-semibold text-slate-600">
                   Jabatan <span className="text-rose-600">*</span>
                 </label>
@@ -1546,7 +1616,7 @@ export const KebijakanBuilderForm: React.FC<KebijakanBuilderFormProps> = ({
                   TTD Wajib
                 </span>
               </div>
-              <div>
+              <div data-field-key="approvedName">
                 <label className="block text-[11px] font-semibold text-slate-600">
                   Nama Lengkap <span className="text-rose-600">*</span>
                 </label>
@@ -1566,7 +1636,7 @@ export const KebijakanBuilderForm: React.FC<KebijakanBuilderFormProps> = ({
                   <p className="mt-1 text-[11px] font-medium text-rose-600">Nama Direktur wajib diisi.</p>
                 )}
               </div>
-              <div>
+              <div data-field-key="approvedTitle">
                 <label className="block text-[11px] font-semibold text-slate-600">
                   Jabatan <span className="text-rose-600">*</span>
                 </label>
@@ -1756,7 +1826,7 @@ export const KebijakanBuilderForm: React.FC<KebijakanBuilderFormProps> = ({
               ph: string;
             }>
           ).map((field) => (
-            <div key={field.key}>
+            <div key={field.key} data-field-key={field.key}>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
                 {field.label}{' '}
                 {field.required ? (
@@ -2098,6 +2168,19 @@ export const KebijakanBuilderForm: React.FC<KebijakanBuilderFormProps> = ({
               diisi sebelum diajukan untuk review.
             </span>
           </div>
+
+          {/* 1-Click Missing Tab & Field Jump Menu directly visible on Pratinjau before submitting */}
+          <MissingFieldsJumpMenu
+            missingFields={missingFields.length > 0 ? missingFields : liveValidation.missingFields}
+            stepLabels={kebijakanStepLabels}
+            activeStep={activeStep}
+            variant={formError ? 'error' : 'checklist'}
+            headline={formError || undefined}
+            showReadyBanner
+            readyMessage="Semua kolom wajib di Tab A (Identitas), Tab B (Pengesahan Manual), dan Tab C (Isi Kebijakan) sudah lengkap — siap diajukan."
+            onJumpToStep={jumpToIncompleteStep}
+            onJumpToField={jumpToField}
+          />
 
           {!isEditMode && (
             <div className="flex flex-wrap items-center justify-between gap-3 pt-2">

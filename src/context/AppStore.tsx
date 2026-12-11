@@ -134,6 +134,10 @@ import {
   verifyUserPassword,
 } from '../utils/authCrypto';
 import {
+  sendZimbraEmailNotification,
+  type ClientEmailCategory,
+} from '../utils/emailNotificationClient';
+import {
   blobToBase64DataUrl,
   generateSpoDocxBlob,
   generateSpoPdfDataUri,
@@ -958,6 +962,77 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     [state.users, state.activeUserId]
   );
 
+  // Automatically forward newly generated workflow events (dokumen masuk, waiting approval Kadep/Kadiv/Admin QR,
+  // perlu review QR, dikembalikan, disetujui/rilis) to Zimbra email (dewi.waruwu@mayapadahospital.com)
+  const seenWorkflowEmailIdsRef = useRef<Set<string> | null>(null);
+  useEffect(() => {
+    if (seenWorkflowEmailIdsRef.current === null) {
+      seenWorkflowEmailIdsRef.current = new Set(state.workflowNotifications.map((n) => n.id));
+      return;
+    }
+    if (!currentUser) return;
+    const seen = seenWorkflowEmailIdsRef.current;
+    const freshEvents = state.workflowNotifications.filter((n) => !seen.has(n.id));
+    if (freshEvents.length === 0) return;
+    for (const ev of freshEvents) {
+      seen.add(ev.id);
+    }
+
+    const mapWorkflowToEmailCategory = (ev: WorkflowEventNotification): ClientEmailCategory => {
+      const lowerBadge = `${ev.badgeLabel} ${ev.title}`.toLowerCase();
+      if (lowerBadge.includes('kembali') || lowerBadge.includes('revisi')) {
+        return 'dikembalikan';
+      }
+      if (ev.eventType === 'entered_qr_review' || ev.eventType === 'signed_uploaded') {
+        return 'perlu_review';
+      }
+      if (
+        ev.eventType === 'submitted_to_approver' ||
+        ev.eventType === 'submitted_to_kadep' ||
+        ev.eventType === 'submitted_to_kadiv' ||
+        ev.eventType === 'kadep_decided' ||
+        ev.eventType === 'kadiv_decided' ||
+        ev.eventType === 'approver_decided'
+      ) {
+        return 'waiting_approval';
+      }
+      if (
+        ev.eventType === 'qr_reviewed' ||
+        ev.eventType === 'ready_to_print' ||
+        ev.eventType === 'cc_completed' ||
+        ev.eventType === 'document_released'
+      ) {
+        return 'disetujui';
+      }
+      return 'dokumen_masuk';
+    };
+
+    for (const ev of freshEvents.slice(0, 5)) {
+      void sendZimbraEmailNotification({
+        category: mapWorkflowToEmailCategory(ev),
+        headline: ev.title,
+        summaryText: ev.description,
+        items: [
+          {
+            docNumber: ev.docNumber,
+            docTitle: ev.docTitle,
+            unit: ev.unit,
+            statusLabel: ev.badgeLabel,
+            actorName: ev.actorName,
+            detail: ev.description,
+          },
+        ],
+        actorName: currentUser.name,
+        actorRole: currentUser.role,
+        actorUnit: currentUser.unit,
+        webAppUrl: state.syncConfig.webAppUrl || undefined,
+        dedupeKey: `wf_email::${ev.id}`,
+      }).catch(() => {
+        // Non-fatal background email dispatch
+      });
+    }
+  }, [state.workflowNotifications, state.syncConfig.webAppUrl, currentUser]);
+
   const visibleDocuments = useMemo(() => {
     if (!currentUser) return [];
     return state.documents.filter((doc) => canViewDocument(currentUser, doc));
@@ -1639,6 +1714,7 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           effectiveDate: input.effectiveDate,
           wordFileName: input.wordFileName,
           pdfFileName: input.pdfFileName,
+          tags: input.tags,
           kebijakanData: input.kebijakanData,
           spoData: input.spoData,
         });

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { getSharedAccountStore } from '../src/server/accountStore.ts';
+import { BUNDLED_SYNC_CONFIG } from '../src/config/bundledSyncConfig.ts';
 import {
   requireAdminQrSession,
   setNoStoreSecurityHeaders,
@@ -19,17 +20,18 @@ interface SyncConfigPayload {
 }
 
 function readSyncConfig(): SyncConfigPayload {
+  const envUrl = (process.env.GAS_WEB_APP_URL ?? '').trim();
   const defaults: SyncConfigPayload = {
-    webAppUrl: (process.env.GAS_WEB_APP_URL ?? '').trim(),
-    spreadsheetId: (process.env.GAS_SPREADSHEET_ID ?? '').trim(),
-    spreadsheetName: 'DB_SIKENDI_Mayapada_Hospital_Kuningan',
-    driveFolderId: (process.env.GAS_DRIVE_FOLDER_ID ?? '').trim(),
-    driveFolderName: 'Arsip_Dokumen_SIKENDI_MHKN',
-    autoSyncOnChange: false,
-    lastSyncStatus: 'idle',
+    webAppUrl: envUrl || BUNDLED_SYNC_CONFIG.webAppUrl,
+    spreadsheetId: (process.env.GAS_SPREADSHEET_ID ?? '').trim() || BUNDLED_SYNC_CONFIG.spreadsheetId,
+    spreadsheetName: BUNDLED_SYNC_CONFIG.spreadsheetName,
+    driveFolderId: (process.env.GAS_DRIVE_FOLDER_ID ?? '').trim() || BUNDLED_SYNC_CONFIG.driveFolderId,
+    driveFolderName: BUNDLED_SYNC_CONFIG.driveFolderName,
+    autoSyncOnChange: BUNDLED_SYNC_CONFIG.autoSyncOnChange,
+    lastSyncStatus: BUNDLED_SYNC_CONFIG.lastSyncStatus,
   };
 
-  if (defaults.webAppUrl) return defaults;
+  if (envUrl) return defaults;
 
   try {
     const configPath = path.resolve(process.cwd(), 'data', 'sikendi-sync-config.json');
@@ -60,7 +62,7 @@ function readSyncConfig(): SyncConfigPayload {
       };
     }
   } catch {
-    // Non-fatal on serverless runtime
+    // Non-fatal on serverless runtime; static BUNDLED_SYNC_CONFIG already populated defaults
   }
   return defaults;
 }

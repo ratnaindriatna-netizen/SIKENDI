@@ -5,6 +5,7 @@ import type { HospitalUnit, UserAccount, UserPositionLevel, UserRole } from '../
 import { createSeedUsers } from '../data/seedData.ts';
 import { normalizeUserRole, getRoleDisplayLabel } from '../utils/documentLogic.ts';
 import { verifyUserPassword as verifyLegacyClientPassword } from '../utils/authCrypto.ts';
+import { BUNDLED_SYNC_CONFIG } from '../config/bundledSyncConfig.ts';
 
 const VALID_ROLES = new Set<UserRole>(['admin_qr', 'kanit', 'kadep', 'kadiv', 'direktur']);
 const VALID_POSITIONS = new Set<UserPositionLevel>([
@@ -1379,7 +1380,7 @@ function readBundledGasUrlFallback(): string {
   } catch {
     // Non-fatal on serverless runtimes without bundled data dir
   }
-  return '';
+  return BUNDLED_SYNC_CONFIG.webAppUrl;
 }
 
 let sharedStoreSingleton: ServerAccountStore | null = null;

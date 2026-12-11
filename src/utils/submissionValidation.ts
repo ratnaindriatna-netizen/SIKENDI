@@ -66,7 +66,7 @@ export function isValidDateInput(value: unknown): boolean {
   const trimmed = value.trim();
   if (!trimmed || trimmed === '-' || trimmed.toLowerCase() === 'nil') return false;
 
-  const isoMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  const isoMatch = trimmed.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/);
   if (isoMatch) {
     const year = Number(isoMatch[1]);
     const month = Number(isoMatch[2]);
@@ -76,11 +76,11 @@ export function isValidDateInput(value: unknown): boolean {
     return d.getUTCFullYear() === year && d.getUTCMonth() === month - 1 && d.getUTCDate() === day;
   }
 
-  const slashMatch = trimmed.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
-  if (slashMatch) {
-    const day = Number(slashMatch[1]);
-    const month = Number(slashMatch[2]);
-    const year = Number(slashMatch[3]);
+  const dmyMatch = trimmed.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+  if (dmyMatch) {
+    const day = Number(dmyMatch[1]);
+    const month = Number(dmyMatch[2]);
+    const year = Number(dmyMatch[3]);
     if (year < 1900 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31) return false;
     const d = new Date(Date.UTC(year, month - 1, day));
     return d.getUTCFullYear() === year && d.getUTCMonth() === month - 1 && d.getUTCDate() === day;
@@ -520,6 +520,52 @@ export function validateDocumentForReview(
   return { ok: true, message: '', missingFields: [] };
 }
 
+export interface MissingStepGroup {
+  step: 'identitas' | 'persetujuan' | 'isi' | 'berkas';
+  label: string;
+  fields: MissingRequiredField[];
+}
+
+const DEFAULT_STEP_LABELS: Record<'identitas' | 'persetujuan' | 'isi' | 'berkas', string> = {
+  identitas: 'Tab A · Identitas Dokumen',
+  persetujuan: 'Tab B · Pengesahan Manual',
+  isi: 'Tab C · Isi Dokumen',
+  berkas: 'Upload Berkas Word & PDF',
+};
+
+const STEP_ORDER: Array<'identitas' | 'persetujuan' | 'isi' | 'berkas'> = [
+  'identitas',
+  'persetujuan',
+  'isi',
+  'berkas',
+];
+
+export function groupMissingFieldsByStep(
+  missingFields: MissingRequiredField[],
+  customLabels?: Partial<Record<'identitas' | 'persetujuan' | 'isi' | 'berkas', string>>
+): MissingStepGroup[] {
+  const buckets = new Map<'identitas' | 'persetujuan' | 'isi' | 'berkas', MissingRequiredField[]>();
+  for (const field of missingFields) {
+    const step = field.step ?? 'identitas';
+    const list = buckets.get(step) ?? [];
+    list.push(field);
+    buckets.set(step, list);
+  }
+
+  const groups: MissingStepGroup[] = [];
+  for (const step of STEP_ORDER) {
+    const fields = buckets.get(step);
+    if (fields && fields.length > 0) {
+      groups.push({
+        step,
+        label: customLabels?.[step] || DEFAULT_STEP_LABELS[step],
+        fields,
+      });
+    }
+  }
+  return groups;
+}
+
 export function formatMissingFieldsSummary(missingFields: MissingRequiredField[]): string {
   if (missingFields.length === 0) return '';
   return `${INCOMPLETE_REVIEW_ERROR_MESSAGE} Bagian belum diisi: ${missingFields
@@ -534,6 +580,16 @@ export interface ServerSubmissionActor {
   managedUnits?: string[];
   active: boolean;
 }
+
+const SERVER_POLICY_ERROR_CODES = new Set([
+  'UNAUTHENTICATED',
+  'FORBIDDEN_ACTOR',
+  'DIREKTUR_READONLY',
+  'FORBIDDEN_UNIT',
+  'INVALID_STAGE',
+  'INVALID_CATEGORY',
+  'INVALID_PAYLOAD',
+]);
 
 /**
  * Calls the backend validation endpoint (`POST /api/documents/validate-submission`)
@@ -565,7 +621,7 @@ export async function validateDocumentSubmissionOnServer(
           role: actor.role,
           unit: actor.unit,
           managedUnits: actor.managedUnits ?? [],
-          active: actor.active,
+          active: actor.active !== false,
         },
         isNewSubmission: Boolean(options?.isNewSubmission),
         document: {
@@ -602,6 +658,7 @@ export async function validateDocumentSubmissionOnServer(
     const data = (await res.json().catch(() => null)) as
       | {
           ok?: boolean;
+          errorCode?: string;
           message?: string;
           error?: string;
           missingFields?: MissingRequiredField[];
@@ -609,22 +666,39 @@ export async function validateDocumentSubmissionOnServer(
       | null;
 
     if (!data) {
-      return res.status >= 500 ? localResult : {
-        ok: false,
-        message: INCOMPLETE_REVIEW_ERROR_MESSAGE,
-        missingFields: [],
-      };
+      // Unparseable response when local shared validator already passed -> fall back cleanly
+      return localResult;
     }
 
     if (!res.ok || !data.ok) {
-      if (res.status >= 500 && !data.message && !data.error) {
+      const serverMissing = Array.isArray(data.missingFields) ? data.missingFields : [];
+      if (serverMissing.length > 0) {
+        return {
+          ok: false,
+          message: data.message || formatMissingFieldsSummary(serverMissing),
+          missingFields: serverMissing,
+        };
+      }
+      if (data.errorCode && SERVER_POLICY_ERROR_CODES.has(data.errorCode)) {
+        return {
+          ok: false,
+          message: data.message || data.error || 'Pengajuan dokumen ditolak oleh kebijakan server.',
+          missingFields: [],
+        };
+      }
+      if (res.status >= 500) {
         return localResult;
       }
-      return {
-        ok: false,
-        message: data.message || data.error || INCOMPLETE_REVIEW_ERROR_MESSAGE,
-        missingFields: Array.isArray(data.missingFields) ? data.missingFields : [],
-      };
+      const explicitMsg = (data.message || data.error || '').trim();
+      if (explicitMsg && explicitMsg !== INCOMPLETE_REVIEW_ERROR_MESSAGE) {
+        return {
+          ok: false,
+          message: explicitMsg,
+          missingFields: [],
+        };
+      }
+      // Server gave a generic/empty incomplete error despite local shared validator passing all fields
+      return localResult;
     }
 
     return { ok: true, message: '', missingFields: [] };

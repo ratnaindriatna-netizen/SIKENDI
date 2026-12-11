@@ -109,6 +109,25 @@ function doPost(e) {
     var rawBody = (e && e.postData && e.postData.contents) ? e.postData.contents : '{}';
     var payload = JSON.parse(rawBody);
     verifySecret_(payload.secret);
+    var action = payload.action || 'push';
+    var allowedEmailRoles = {
+      admin_qr: true,
+      kanit: true,
+      kadep: true,
+      kadiv: true,
+      direktur: true,
+    };
+    if (action === 'send_email') {
+      var roleKey = String(payload.actorRole || '').trim();
+      if (!allowedEmailRoles[roleKey]) {
+        return jsonResponse_({
+          ok: false,
+          error: 'Akses pengiriman notifikasi email ditolak: peran tidak valid.',
+        });
+      }
+      return jsonResponse_(sendNotificationEmail_(payload.email || {}));
+    }
+
     if (payload.actorRole && String(payload.actorRole) !== 'admin_qr') {
       return jsonResponse_({
         ok: false,
@@ -123,7 +142,6 @@ function doPost(e) {
       driveFolderName: payload.driveFolderName || 'Arsip_Dokumen_SIKENDI_MHKN',
     };
 
-    var action = payload.action || 'push';
     if (action === 'auth_load') {
       return jsonResponse_(loadAuthVault_());
     }
@@ -780,6 +798,36 @@ function saveAuthVault_(accounts, options) {
   } finally {
     lock.releaseLock();
   }
+}
+
+function sendNotificationEmail_(emailPayload) {
+  var to = String(emailPayload.to || 'dewi.waruwu@mayapadahospital.com')
+    .replace(/[\r\n\0\s<>]/g, '')
+    .trim();
+  if (!to || to.indexOf('@') < 1 || to.length > 254) {
+    return { ok: false, error: 'Alamat email tujuan tidak valid.' };
+  }
+  var subject = String(emailPayload.subject || '[SiKENDI MHKN] Notifikasi Dokumen')
+    .replace(/[\r\n\0]+/g, ' ')
+    .trim()
+    .substring(0, 180);
+  var textBody = String(emailPayload.textBody || 'Notifikasi dokumen SiKENDI MHKN.').substring(0, 8000);
+  var htmlBody = String(emailPayload.htmlBody || '').substring(0, 24000);
+
+  MailApp.sendEmail({
+    to: to,
+    subject: subject,
+    body: textBody,
+    htmlBody: htmlBody || undefined,
+    name: 'Mayapada Hospital – SiKENDI',
+  });
+
+  return {
+    ok: true,
+    transport: 'gas_mailapp',
+    recipient: to,
+    sentAt: new Date().toISOString(),
+  };
 }
 
 function jsonResponse_(obj) {

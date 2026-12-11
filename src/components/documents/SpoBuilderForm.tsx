@@ -54,6 +54,7 @@ import { getWibDateKey } from '../../utils/wibTime';
 import { parseIndentedLine } from '../../utils/formalListHelper';
 import { FormalListEditor } from './FormalListEditor';
 import { HorizontalScrollContainer } from '../HorizontalScrollContainer';
+import { MissingFieldsJumpMenu, focusDocumentFormField } from './MissingFieldsJumpMenu';
 
 type SpoStep = 'identitas' | 'persetujuan' | 'isi' | 'riwayat' | 'pratinjau';
 
@@ -216,6 +217,52 @@ export const SpoBuilderForm: React.FC<SpoBuilderFormProps> = ({
     setRelatedUnits(unit);
   }, [unit, unitApprover, isEditMode]);
 
+  const liveValidation = useMemo(
+    () =>
+      validateSpoFormForReview({
+        title,
+        picInputName,
+        issueDate,
+        effectiveDate,
+        preparedName: kanitName,
+        preparedTitle: kanitTitle,
+        approvedName: approverName,
+        approvedTitle: approverTitle,
+        establishedName: directorName,
+        establishedTitle: directorTitle,
+        definition,
+        purpose,
+        policy,
+        procedure,
+        relatedUnits,
+        tagsText,
+        isAdminQr,
+        numberingMode,
+        manualDocNumber,
+      }),
+    [
+      title,
+      picInputName,
+      issueDate,
+      effectiveDate,
+      kanitName,
+      kanitTitle,
+      approverName,
+      approverTitle,
+      directorName,
+      directorTitle,
+      definition,
+      purpose,
+      policy,
+      procedure,
+      relatedUnits,
+      tagsText,
+      isAdminQr,
+      numberingMode,
+      manualDocNumber,
+    ]
+  );
+
   const missingKeySet = useMemo(
     () => new Set(missingFields.map((item) => item.key)),
     [missingFields]
@@ -229,13 +276,42 @@ export const SpoBuilderForm: React.FC<SpoBuilderFormProps> = ({
       riwayat: 0,
       pratinjau: 0,
     };
-    for (const item of missingFields) {
+    const source = missingFields.length > 0 ? missingFields : liveValidation.missingFields;
+    for (const item of source) {
       if (item.step === 'identitas' || item.step === 'persetujuan' || item.step === 'isi') {
         counts[item.step] += 1;
       }
     }
     return counts;
-  }, [missingFields]);
+  }, [missingFields, liveValidation.missingFields]);
+
+  const spoStepLabels = useMemo(
+    () => ({
+      identitas: 'Tab A · Identitas Dokumen',
+      persetujuan: 'Tab B · Persetujuan Manual',
+      isi: 'Tab C · Isi SPO',
+    }),
+    []
+  );
+
+  const jumpToField = (field: MissingRequiredField) => {
+    if (field.step === 'identitas' || field.step === 'persetujuan' || field.step === 'isi') {
+      setActiveStep(field.step);
+    }
+    focusDocumentFormField(field.key);
+  };
+
+  const jumpToIncompleteStep = (
+    step: 'identitas' | 'persetujuan' | 'isi' | 'berkas',
+    firstField?: MissingRequiredField
+  ) => {
+    if (step === 'identitas' || step === 'persetujuan' || step === 'isi') {
+      setActiveStep(step);
+    }
+    if (firstField) {
+      focusDocumentFormField(firstField.key);
+    }
+  };
 
   const clearFieldError = (key: string) => {
     setMissingFields((prev) => {
@@ -709,41 +785,29 @@ export const SpoBuilderForm: React.FC<SpoBuilderFormProps> = ({
 
   return (
     <div className="space-y-5">
-      {/* Validation Summary Banner */}
+      {/* Validation Summary Banner with 1-Click Jump Menu */}
       {formError && (
-        <div
-          role="alert"
-          className="rounded-2xl border border-rose-300 bg-rose-50/95 p-4 text-xs text-rose-800 space-y-2 shadow-xs"
-        >
-          <div className="flex items-start gap-2.5">
-            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-            <div className="space-y-1.5 flex-1">
+        missingFields.length > 0 ? (
+          <MissingFieldsJumpMenu
+            missingFields={missingFields}
+            stepLabels={spoStepLabels}
+            activeStep={activeStep}
+            variant="error"
+            headline={formError}
+            onJumpToStep={jumpToIncompleteStep}
+            onJumpToField={jumpToField}
+          />
+        ) : (
+          <div
+            role="alert"
+            className="rounded-2xl border border-rose-300 bg-rose-50/95 p-4 text-xs text-rose-800 shadow-xs"
+          >
+            <div className="flex items-start gap-2.5">
+              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
               <p className="font-bold text-rose-900">{formError}</p>
-              {missingFields.length > 0 && (
-                <div className="flex flex-wrap gap-1.5 pt-0.5">
-                  {missingFields.map((field) => (
-                    <button
-                      key={field.key}
-                      type="button"
-                      onClick={() => {
-                        if (
-                          field.step === 'identitas' ||
-                          field.step === 'persetujuan' ||
-                          field.step === 'isi'
-                        ) {
-                          setActiveStep(field.step);
-                        }
-                      }}
-                      className="inline-flex items-center rounded-lg border border-rose-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-100"
-                    >
-                      • {field.label}
-                    </button>
-                  ))}
-                </div>
-              )}
             </div>
           </div>
-        </div>
+        )
       )}
 
       {/* 5-Section Navigation Bar */}
@@ -796,7 +860,7 @@ export const SpoBuilderForm: React.FC<SpoBuilderFormProps> = ({
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-            <div className="lg:col-span-2">
+            <div data-field-key="title" className="lg:col-span-2">
               <label htmlFor="spo-title" className="block text-xs font-semibold text-slate-700">
                 Judul SPO <span className="text-rose-600">*</span>
               </label>
@@ -821,7 +885,7 @@ export const SpoBuilderForm: React.FC<SpoBuilderFormProps> = ({
               )}
             </div>
 
-            <div>
+            <div data-field-key="picInputName">
               <label htmlFor="spo-pic-input" className="block text-xs font-bold text-slate-800">
                 PIC PENGINPUT DOKUMEN <span className="text-rose-600">*</span>
               </label>
@@ -883,13 +947,21 @@ export const SpoBuilderForm: React.FC<SpoBuilderFormProps> = ({
                       {autoPreview.docNumber}
                     </div>
                   ) : (
-                    <input
-                      type="text"
-                      value={manualDocNumber}
-                      onChange={(e) => setManualDocNumber(e.target.value)}
-                      placeholder="SPO/MHKN/PHA/001-01"
-                      className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2 font-mono text-sm text-slate-900 focus:border-[#0065A4] focus:outline-none"
-                    />
+                    <div data-field-key="manualDocNumber">
+                      <input
+                        type="text"
+                        value={manualDocNumber}
+                        onChange={(e) => {
+                          setManualDocNumber(e.target.value);
+                          clearFieldError('manualDocNumber');
+                        }}
+                        placeholder="SPO/MHKN/PHA/001-01"
+                        className={fieldInputClass(
+                          'manualDocNumber',
+                          'w-full rounded-xl border px-3.5 py-2 font-mono text-sm text-slate-900 focus:outline-none'
+                        )}
+                      />
+                    </div>
                   )}
                 </>
               ) : (
@@ -918,7 +990,7 @@ export const SpoBuilderForm: React.FC<SpoBuilderFormProps> = ({
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <div>
+            <div data-field-key="issueDate">
               <label htmlFor="spo-issue" className="block text-xs font-semibold text-slate-700">
                 Tanggal Terbit <span className="text-rose-600">*</span>
               </label>
@@ -939,7 +1011,7 @@ export const SpoBuilderForm: React.FC<SpoBuilderFormProps> = ({
                 <p className="mt-1 text-[11px] font-medium text-rose-600">Tanggal Terbit wajib diisi.</p>
               )}
             </div>
-            <div>
+            <div data-field-key="effectiveDate">
               <label htmlFor="spo-effective" className="block text-xs font-semibold text-slate-700">
                 Tanggal Efektif <span className="text-rose-600">*</span>
               </label>
@@ -1039,7 +1111,7 @@ export const SpoBuilderForm: React.FC<SpoBuilderFormProps> = ({
             </div>
           </div>
 
-          <div>
+          <div data-field-key="tags">
             <label htmlFor="spo-tags" className="block text-xs font-semibold text-slate-700">
               Kata Kunci Pencarian (pisahkan dengan koma) <span className="text-rose-600">*</span>
             </label>
@@ -1098,7 +1170,7 @@ export const SpoBuilderForm: React.FC<SpoBuilderFormProps> = ({
                   Belum Diproses
                 </span>
               </div>
-              <div>
+              <div data-field-key="preparedName">
                 <label className="block text-[11px] font-semibold text-slate-600">
                   Nama Lengkap <span className="text-rose-600">*</span>
                 </label>
@@ -1115,7 +1187,7 @@ export const SpoBuilderForm: React.FC<SpoBuilderFormProps> = ({
                   )}
                 />
               </div>
-              <div>
+              <div data-field-key="preparedTitle">
                 <label className="block text-[11px] font-semibold text-slate-600">
                   Jabatan <span className="text-rose-600">*</span>
                 </label>
@@ -1143,7 +1215,7 @@ export const SpoBuilderForm: React.FC<SpoBuilderFormProps> = ({
                   Belum Diproses
                 </span>
               </div>
-              <div>
+              <div data-field-key="approvedName">
                 <label className="block text-[11px] font-semibold text-slate-600">
                   Nama Lengkap <span className="text-rose-600">*</span>
                 </label>
@@ -1161,7 +1233,7 @@ export const SpoBuilderForm: React.FC<SpoBuilderFormProps> = ({
                   )}
                 />
               </div>
-              <div>
+              <div data-field-key="approvedTitle">
                 <label className="block text-[11px] font-semibold text-slate-600">
                   Jabatan <span className="text-rose-600">*</span>
                 </label>
@@ -1189,7 +1261,7 @@ export const SpoBuilderForm: React.FC<SpoBuilderFormProps> = ({
                   Belum Diproses
                 </span>
               </div>
-              <div>
+              <div data-field-key="establishedName">
                 <label className="block text-[11px] font-semibold text-slate-600">
                   Nama Lengkap <span className="text-rose-600">*</span>
                 </label>
@@ -1206,7 +1278,7 @@ export const SpoBuilderForm: React.FC<SpoBuilderFormProps> = ({
                   )}
                 />
               </div>
-              <div>
+              <div data-field-key="establishedTitle">
                 <label className="block text-[11px] font-semibold text-slate-600">
                   Jabatan <span className="text-rose-600">*</span>
                 </label>
@@ -1297,7 +1369,7 @@ export const SpoBuilderForm: React.FC<SpoBuilderFormProps> = ({
               helper?: string;
             }>
           ).map((field) => (
-            <div key={field.id}>
+            <div key={field.id} data-field-key={field.errKey}>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
                 {field.label}{' '}
                 {field.required ? (
@@ -1852,7 +1924,19 @@ export const SpoBuilderForm: React.FC<SpoBuilderFormProps> = ({
             </span>
           </div>
 
-          {formError && (
+          <MissingFieldsJumpMenu
+            missingFields={missingFields.length > 0 ? missingFields : liveValidation.missingFields}
+            stepLabels={spoStepLabels}
+            activeStep={activeStep}
+            variant={formError ? 'error' : 'checklist'}
+            headline={formError || undefined}
+            showReadyBanner
+            readyMessage="Semua kolom wajib di Tab A (Identitas), Tab B (Persetujuan Manual), dan Tab C (Isi SPO) sudah lengkap — siap diajukan."
+            onJumpToStep={jumpToIncompleteStep}
+            onJumpToField={jumpToField}
+          />
+
+          {formError && missingFields.length === 0 && (
             <div
               role="alert"
               className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-700"

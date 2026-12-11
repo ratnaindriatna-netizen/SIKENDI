@@ -8,7 +8,9 @@ import {
   Clock,
   FileCheck2,
   Inbox,
+  Mail,
   RotateCcw,
+  Send,
   SlidersHorizontal,
   Volume2,
   VolumeX,
@@ -38,6 +40,15 @@ import {
   unlockNotifAudio,
   type NotificationPreferences,
 } from '../utils/notificationSound';
+import {
+  getZimbraEmailPrefs,
+  mapRoleNotificationToEmailCategory,
+  saveZimbraEmailPrefs,
+  sendZimbraDigestEmail,
+  sendZimbraEmailNotification,
+  sendZimbraTestEmail,
+  type EmailNotificationPrefs,
+} from '../utils/emailNotificationClient';
 
 export type LeftNotificationFilterKey = 'all' | RoleNotifEventType | 'review';
 
@@ -196,7 +207,14 @@ export const LeftNotificationPanel: React.FC<LeftNotificationPanelProps> = ({
   onUnreadCountChange,
   onBellPulse,
 }) => {
-  const { currentUser, visibleDocuments, openDocumentById, jumpToDocuments } = useAppStore();
+  const {
+    currentUser,
+    visibleDocuments,
+    syncConfig,
+    openDocumentById,
+    jumpToDocuments,
+    addToast,
+  } = useAppStore();
 
   // B1: Bottom-left panel ALWAYS starts closed so top-right summary card is the sole first entry.
   const [internalPanelOpen, setInternalPanelOpen] = useState(false);
@@ -207,6 +225,9 @@ export const LeftNotificationPanel: React.FC<LeftNotificationPanelProps> = ({
   const [seenIds, setSeenIds] = useState<string[]>([]);
   const [kindFilter, setKindFilter] = useState<LeftNotificationFilterKey>('all');
   const [prefs, setPrefs] = useState<NotificationPreferences>(() => getNotificationPreferences());
+  const [emailPrefs, setEmailPrefs] = useState<EmailNotificationPrefs>(() => getZimbraEmailPrefs());
+  const [sendingEmailAction, setSendingEmailAction] = useState<'test' | 'digest' | null>(null);
+  const [emailStatusNote, setEmailStatusNote] = useState<string>('');
   const [browserPerm, setBrowserPerm] = useState<NotificationPermission | 'unsupported'>(() =>
     getBrowserNotifPermission()
   );
@@ -448,6 +469,43 @@ export const LeftNotificationPanel: React.FC<LeftNotificationPanelProps> = ({
       );
     }
 
+    // Auto-forward newly arrived notifications to Zimbra email (deduplicated per WIB date & item ID)
+    if (emailPrefs.enabled && currentUser) {
+      const first = newlyArrived[0];
+      const emailCategory =
+        newlyArrived.length === 1 ? mapRoleNotificationToEmailCategory(first) : 'digest';
+      const dedupeKey = `${wibDateKey}::arrival::${newlyArrived
+        .map((i) => i.id)
+        .sort()
+        .join(',')}`;
+      void sendZimbraEmailNotification({
+        category: emailCategory,
+        headline:
+          newlyArrived.length === 1
+            ? `${first.eventBadgeLabel}: ${first.docTitle}`
+            : getMergedToastHeadline(newlyArrived),
+        summaryText:
+          newlyArrived.length === 1
+            ? first.notificationText
+            : `Terdapat ${newlyArrived.length} notifikasi dokumen baru pada SiKENDI MHKN untuk perhatian ${currentUser.name} (${currentUser.title}).`,
+        items: newlyArrived.map((item) => ({
+          docNumber: item.docNumber,
+          docTitle: item.docTitle,
+          unit: item.unit,
+          statusLabel: item.eventBadgeLabel || item.statusLabel,
+          actorName: item.actorName,
+          detail: item.notificationText,
+        })),
+        actorName: currentUser.name,
+        actorRole: currentUser.role,
+        actorUnit: currentUser.unit,
+        webAppUrl: syncConfig.webAppUrl || undefined,
+        dedupeKey,
+      }).catch(() => {
+        // Non-fatal background notification
+      });
+    }
+
     // B1: If bottom-left panel is already open, NEVER show top-right card; highlight in-panel instead.
     if (panelOpenRef.current) {
       setKindFilter('all');
@@ -480,7 +538,47 @@ export const LeftNotificationPanel: React.FC<LeftNotificationPanelProps> = ({
         setIncomingToast(null);
       }, AUTO_DISMISS_MS);
     }
-  }, [allRoleNotifications, currentUser?.id, triggerBellPulse, highlightAndScrollItems]);
+  }, [
+    allRoleNotifications,
+    currentUser,
+    emailPrefs.enabled,
+    syncConfig.webAppUrl,
+    wibDateKey,
+    triggerBellPulse,
+    highlightAndScrollItems,
+  ]);
+
+  // Daily deduplicated Zimbra priority digest for active Expired, Near-Expired, Perlu Review,
+  // Dokumen Masuk, and Waiting Approval (Kadep / Kadiv / Admin QR) notifications
+  useEffect(() => {
+    if (!currentUser || !emailPrefs.enabled || activeNotifications.length === 0) return;
+    const priorityItems = activeNotifications.filter(
+      (item) =>
+        item.eventType === 'expiry' ||
+        item.eventType === 'masuk' ||
+        item.eventType === 'perlu_acc' ||
+        item.kind === 'review'
+    );
+    if (priorityItems.length === 0) return;
+
+    const digestSig = priorityItems
+      .slice(0, 15)
+      .map((i) => i.id)
+      .sort()
+      .join('|');
+    const dedupeKey = `${wibDateKey}::daily_digest::${currentUser.role}::${digestSig}`;
+
+    void sendZimbraDigestEmail({
+      notifications: priorityItems,
+      actorName: currentUser.name,
+      actorRole: currentUser.role,
+      actorUnit: currentUser.unit,
+      webAppUrl: syncConfig.webAppUrl || undefined,
+      dedupeKey,
+    }).catch(() => {
+      // Non-fatal background sync
+    });
+  }, [activeNotifications, currentUser, emailPrefs.enabled, syncConfig.webAppUrl, wibDateKey]);
 
   if (!currentUser) {
     return null;
@@ -1058,6 +1156,129 @@ export const LeftNotificationPanel: React.FC<LeftNotificationPanelProps> = ({
                   >
                     {prefs.browserNotifEnabled ? 'Aktif' : 'Nonaktif'}
                   </button>
+                </div>
+
+                {/* Solid Zimbra Email Notification Controls */}
+                <div className="pt-2 mt-1 border-t border-[#DCE6F1] space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <span className="font-semibold text-[#12263F] flex items-center gap-1">
+                        <Mail className="w-3 h-3 text-[#0065A4] shrink-0" />
+                        <span>Email Zimbra Otomatis</span>
+                      </span>
+                      <span className="block font-mono text-[10px] text-[#005B94] truncate">
+                        {emailPrefs.recipient}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={emailPrefs.enabled}
+                      onClick={() => {
+                        const updated = saveZimbraEmailPrefs({ enabled: !emailPrefs.enabled });
+                        setEmailPrefs(updated);
+                        setEmailStatusNote('');
+                      }}
+                      className={`rounded-full px-2.5 py-0.5 font-bold transition-colors shrink-0 ${
+                        emailPrefs.enabled
+                          ? 'bg-[#00A63E] text-white'
+                          : 'bg-[#DCE6F1] text-[#5B6B80]'
+                      }`}
+                    >
+                      {emailPrefs.enabled ? 'Aktif' : 'Nonaktif'}
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={sendingEmailAction !== null}
+                      onClick={async () => {
+                        setSendingEmailAction('test');
+                        setEmailStatusNote('');
+                        try {
+                          const res = await sendZimbraTestEmail({
+                            actorName: currentUser.name,
+                            actorRole: currentUser.role,
+                            actorUnit: currentUser.unit,
+                            webAppUrl: syncConfig.webAppUrl || undefined,
+                          });
+                          if (res.ok) {
+                            const msg = `Email uji terkirim ke ${res.recipient || emailPrefs.recipient}.`;
+                            setEmailStatusNote(msg);
+                            addToast({
+                              type: 'success',
+                              title: 'Email Zimbra Terkirim',
+                              description: msg,
+                            });
+                          } else {
+                            const msg = res.error || 'Gagal mengirim email uji ke Zimbra.';
+                            setEmailStatusNote(msg);
+                            addToast({
+                              type: 'warning',
+                              title: 'Pengiriman Email Perlu Aktivasi',
+                              description: msg,
+                            });
+                          }
+                        } finally {
+                          setSendingEmailAction(null);
+                        }
+                      }}
+                      className="flex-1 inline-flex items-center justify-center gap-1 rounded-full border border-[#B6D2F0] bg-[#FFFFFF] hover:bg-[#E8F1FB] px-2.5 py-1 text-[10.5px] font-bold text-[#004E82] transition-colors disabled:opacity-50"
+                    >
+                      <Mail className="w-3 h-3 shrink-0" />
+                      <span>{sendingEmailAction === 'test' ? 'Mengirim...' : 'Tes Email'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={sendingEmailAction !== null}
+                      onClick={async () => {
+                        setSendingEmailAction('digest');
+                        setEmailStatusNote('');
+                        try {
+                          const res = await sendZimbraDigestEmail({
+                            notifications: activeNotifications,
+                            actorName: currentUser.name,
+                            actorRole: currentUser.role,
+                            actorUnit: currentUser.unit,
+                            webAppUrl: syncConfig.webAppUrl || undefined,
+                            forceSend: true,
+                          });
+                          if (res.ok) {
+                            const msg = `Ringkasan (${activeNotifications.length} item) dikirim ke ${res.recipient || emailPrefs.recipient}.`;
+                            setEmailStatusNote(msg);
+                            addToast({
+                              type: 'success',
+                              title: 'Ringkasan Zimbra Terkirim',
+                              description: msg,
+                            });
+                          } else {
+                            const msg = res.error || 'Gagal mengirim ringkasan ke Zimbra.';
+                            setEmailStatusNote(msg);
+                            addToast({
+                              type: 'warning',
+                              title: 'Ringkasan Email Belum Terkirim',
+                              description: msg,
+                            });
+                          }
+                        } finally {
+                          setSendingEmailAction(null);
+                        }
+                      }}
+                      className="flex-1 inline-flex items-center justify-center gap-1 rounded-full bg-[#0065A4] hover:bg-[#005187] px-2.5 py-1 text-[10.5px] font-bold text-white transition-colors disabled:opacity-50"
+                    >
+                      <Send className="w-3 h-3 shrink-0" />
+                      <span>
+                        {sendingEmailAction === 'digest' ? 'Mengirim...' : 'Kirim Ringkasan'}
+                      </span>
+                    </button>
+                  </div>
+
+                  {emailStatusNote && (
+                    <p className="rounded-xl border border-[#DCE6F1] bg-[#FFFFFF] px-2.5 py-1.5 text-[10px] leading-snug text-[#12263F]">
+                      {emailStatusNote}
+                    </p>
+                  )}
                 </div>
               </div>
             )}

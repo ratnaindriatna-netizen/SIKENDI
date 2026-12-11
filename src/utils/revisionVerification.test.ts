@@ -1428,3 +1428,143 @@ test('Vercel Validate-Submission & Sync-Config Handlers: accepts complete Kanit 
   assert.equal(dirStatus, 403);
 });
 
+test('Revisi Input Dokumen & 1-Click Jump Menu: groupMissingFieldsByStep, date formats, and AppStore createDocument tags pass-through', async () => {
+  const { groupMissingFieldsByStep, isValidDateInput } = await import('./submissionValidation.ts');
+
+  // Flexible Indonesian & ISO date formats accepted
+  assert.equal(isValidDateInput('2026-12-11'), true);
+  assert.equal(isValidDateInput('11/12/2026'), true);
+  assert.equal(isValidDateInput('11-12-2026'), true);
+  assert.equal(isValidDateInput('1/5/2026'), true);
+  assert.equal(isValidDateInput(''), false);
+
+  // Grouping missing fields into 1-click tab targets
+  const groups = groupMissingFieldsByStep([
+    { key: 'title', label: 'Judul Kebijakan', step: 'identitas' },
+    { key: 'tags', label: 'Kata Kunci Pencarian', step: 'identitas' },
+    { key: 'reviewedName', label: 'Nama Penelaah', step: 'persetujuan' },
+    { key: 'procedure', label: 'Prosedur', step: 'isi' },
+  ]);
+  assert.equal(groups.length, 3);
+  assert.equal(groups[0]?.step, 'identitas');
+  assert.equal(groups[0]?.fields.length, 2);
+  assert.equal(groups[1]?.step, 'persetujuan');
+  assert.equal(groups[2]?.step, 'isi');
+
+  // Ensure AppStore.createDocument passes tags: input.tags into validateDocumentForReview
+  const appStoreSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/context/AppStore.tsx'), 'utf8');
+  const createBlockIdx = appStoreSrc.indexOf('const completeness = validateDocumentForReview({');
+  assert.ok(createBlockIdx > 0, 'createDocument validation block must exist');
+  const createBlockSnippet = appStoreSrc.slice(createBlockIdx, createBlockIdx + 650);
+  assert.ok(
+    createBlockSnippet.includes('tags: input.tags'),
+    'createDocument MUST pass tags: input.tags into validateDocumentForReview so filled forms do not fail'
+  );
+});
+
+test('Revisi Cross-Device Sync & Zimbra Email Notifications: bundled GAS URL, Zimbra target dewi.waruwu@mayapadahospital.com, XSS/CRLF safety, and <= 12 Vercel API functions', async () => {
+  const { BUNDLED_SYNC_CONFIG, DEFAULT_NOTIFICATION_EMAIL } = await import(
+    '../config/bundledSyncConfig.ts'
+  );
+  const {
+    buildNotificationEmailContent,
+    dispatchZimbraNotificationEmail,
+    escapeHtml,
+    isValidEmailAddress,
+    resolveNotificationRecipient,
+    sanitizeHeaderText,
+  } = await import('../server/emailNotifier.ts');
+
+  assert.equal(DEFAULT_NOTIFICATION_EMAIL, 'dewi.waruwu@mayapadahospital.com');
+  assert.equal(
+    BUNDLED_SYNC_CONFIG.webAppUrl,
+    'https://script.google.com/macros/s/AKfycbysmXLiNlGJXjH1J9bbRE-J-2y1AtCuU4odbpo1ugzn32-Vb2PktxqYWoQgHm48f9vf6g/exec'
+  );
+  assert.equal(resolveNotificationRecipient(), 'dewi.waruwu@mayapadahospital.com');
+
+  // Security: email validation, CRLF stripping, and HTML escaping
+  assert.equal(isValidEmailAddress('dewi.waruwu@mayapadahospital.com'), true);
+  assert.equal(isValidEmailAddress('bad\r\nBcc:evil@example.com'), false);
+  assert.equal(sanitizeHeaderText('Judul\r\nBcc: attacker@evil.com'), 'Judul Bcc: attacker@evil.com');
+  assert.equal(escapeHtml('<script>alert("xss")</script>'), '&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;');
+
+  // Content builder escapes malicious HTML payloads
+  const built = buildNotificationEmailContent({
+    category: 'waiting_approval',
+    headline: 'Menunggu ACC Kadiv <script>x</script>',
+    summaryText: 'Dokumen menunggu persetujuan Kadiv & Admin QR.',
+    items: [
+      {
+        docNumber: '001/SPO/IGD/MHKN/2026',
+        docTitle: 'SPO Triase <img src=x onerror=alert(1)>',
+        unit: 'IGD',
+        statusLabel: 'Waiting Approval',
+      },
+    ],
+  });
+  assert.ok(!built.html.includes('<script>'), 'Email HTML must escape <script> tags');
+  assert.ok(!built.html.includes('<img src=x'), 'Email HTML must escape injected <img> tags');
+  assert.ok(built.subject.includes('[SiKENDI MHKN]'));
+
+  // Mock GAS relay dispatch sends to dewi.waruwu@mayapadahospital.com
+  const capturedBodies: Array<Record<string, unknown>> = [];
+  const mockFetch = (async (_url: unknown, init?: RequestInit) => {
+    capturedBodies.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
+    return {
+      ok: true,
+      status: 200,
+      text: async () =>
+        JSON.stringify({
+          ok: true,
+          transport: 'gas_mailapp',
+          recipient: 'dewi.waruwu@mayapadahospital.com',
+          sentAt: '2026-12-11T07:00:00.000Z',
+        }),
+    } as Response;
+  }) as unknown as typeof fetch;
+
+  const dispatchRes = await dispatchZimbraNotificationEmail(
+    {
+      category: 'expired',
+      headline: '2 Dokumen Expired',
+      summaryText: 'Segera lakukan review ulang dokumen expired.',
+      actorName: 'Admin QR',
+      actorRole: 'admin_qr',
+      actorUnit: 'QR',
+      gasWebAppUrl: BUNDLED_SYNC_CONFIG.webAppUrl,
+      clientIp: 'test-unit-suite',
+    },
+    mockFetch
+  );
+  assert.equal(dispatchRes.ok, true);
+  assert.equal(dispatchRes.transport, 'gas');
+  assert.equal(dispatchRes.recipient, 'dewi.waruwu@mayapadahospital.com');
+  assert.equal(capturedBodies[0]?.action, 'send_email');
+
+  // Verify Code.gs has send_email MailApp relay handler
+  const codeGs = fs.readFileSync(
+    path.resolve(process.cwd(), 'google-apps-script/Code.gs'),
+    'utf8'
+  );
+  assert.ok(codeGs.includes("action === 'send_email'"), 'Code.gs must support send_email action');
+  assert.ok(codeGs.includes('MailApp.sendEmail'), 'Code.gs must invoke MailApp.sendEmail');
+
+  // Hard Vercel Hobby limit check: <= 12 serverless functions under api/
+  const walkApiTs = (dir: string): string[] => {
+    const entries = fs.readdirSync(dir, { withFileTypes: true });
+    const out: string[] = [];
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) out.push(...walkApiTs(full));
+      else if (entry.name.endsWith('.ts')) out.push(full);
+    }
+    return out;
+  };
+  const apiFiles = walkApiTs(path.resolve(process.cwd(), 'api'));
+  assert.ok(
+    apiFiles.length <= 12,
+    `Vercel Hobby plan allows max 12 Serverless Functions in api/, found ${apiFiles.length}`
+  );
+});
+
+

@@ -439,16 +439,48 @@ export const AccountsView: React.FC = () => {
 
       {activeSubTab === 'accounts' && (
         <>
-          {accountStorageStatus && accountStorageStatus.mode === 'unconfigured' && (
+          {accountStorageStatus && (
             <div
-              role="alert"
-              className="rounded-2xl border border-amber-300 bg-amber-50/90 p-4 flex items-start gap-3"
+              role={accountStorageStatus.cloudSynced ? 'status' : 'alert'}
+              className={`rounded-2xl border p-4 flex flex-wrap items-start justify-between gap-3 ${
+                accountStorageStatus.cloudSynced
+                  ? 'border-emerald-200 bg-emerald-50/90 text-emerald-950'
+                  : 'border-amber-300 bg-amber-50/95 text-amber-950'
+              }`}
             >
-              <AlertTriangle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
-              <div className="text-xs text-amber-900 space-y-1">
-                <p className="font-bold">{accountStorageStatus.label}</p>
-                {accountStorageStatus.detail && <p>{accountStorageStatus.detail}</p>}
+              <div className="flex items-start gap-3 min-w-0 flex-1">
+                {accountStorageStatus.cloudSynced ? (
+                  <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
+                ) : (
+                  <AlertTriangle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
+                )}
+                <div className="text-xs space-y-1 min-w-0">
+                  <p className="font-bold">{accountStorageStatus.label}</p>
+                  {accountStorageStatus.detail && (
+                    <p className="leading-relaxed opacity-90">{accountStorageStatus.detail}</p>
+                  )}
+                </div>
               </div>
+              <button
+                type="button"
+                disabled={refreshingAccounts}
+                onClick={async () => {
+                  setRefreshingAccounts(true);
+                  try {
+                    await refreshAccountsFromServer();
+                  } finally {
+                    setRefreshingAccounts(false);
+                  }
+                }}
+                className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-semibold transition-colors shrink-0 disabled:opacity-60 ${
+                  accountStorageStatus.cloudSynced
+                    ? 'border-emerald-300 bg-white text-emerald-800 hover:bg-emerald-100'
+                    : 'border-amber-300 bg-white text-amber-900 hover:bg-amber-100'
+                }`}
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${refreshingAccounts ? 'animate-spin' : ''}`} />
+                <span>{refreshingAccounts ? 'Menyinkronkan...' : 'Sinkronkan Akun'}</span>
+              </button>
             </div>
           )}
 

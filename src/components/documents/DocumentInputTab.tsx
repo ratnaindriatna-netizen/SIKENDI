@@ -48,6 +48,7 @@ import {
 import { SpoBuilderForm } from './SpoBuilderForm';
 import { KebijakanBuilderForm } from './KebijakanBuilderForm';
 import { SyncedPdfPreviewPane } from './SyncedPdfPreviewPane';
+import { MissingFieldsJumpMenu, focusDocumentFormField } from './MissingFieldsJumpMenu';
 import {
   INCOMPLETE_REVIEW_ERROR_MESSAGE,
   parseKeywordsInput,
@@ -1012,11 +1013,19 @@ export const DocumentInputTab: React.FC = () => {
               {canEditDocNumber ? (
                 <input
                   id="spo-mig-number"
+                  data-field-key="manualDocNumber"
                   type="text"
                   value={manualDocNumber}
-                  onChange={(e) => setManualDocNumber(e.target.value)}
+                  onChange={(e) => {
+                    setManualDocNumber(e.target.value);
+                    clearFieldError('manualDocNumber');
+                  }}
                   placeholder="Contoh: SPO/MHKN/IGD/012-01"
-                  className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2 font-mono text-sm text-slate-900 focus:border-[#0065A4] focus:outline-none"
+                  className={`mt-1.5 w-full rounded-xl border px-3.5 py-2 font-mono text-sm text-slate-900 focus:outline-none ${
+                    missingKeySet.has('manualDocNumber')
+                      ? 'border-rose-400 bg-rose-50/40 focus:border-rose-500'
+                      : 'border-slate-200 bg-white focus:border-[#0065A4]'
+                  }`}
                 />
               ) : (
                 <div className="mt-1.5 flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50/75 px-3.5 py-2 text-xs text-amber-900">
@@ -1050,6 +1059,7 @@ export const DocumentInputTab: React.FC = () => {
             </label>
             <input
               id="spo-mig-title"
+              data-field-key="title"
               type="text"
               value={title}
               onChange={(e) => {
@@ -1106,11 +1116,19 @@ export const DocumentInputTab: React.FC = () => {
               </label>
               <input
                 id="spo-mig-pic"
+                data-field-key="picInputName"
                 type="text"
                 value={picInputName}
-                onChange={(e) => setPicInputName(e.target.value)}
+                onChange={(e) => {
+                  setPicInputName(e.target.value);
+                  clearFieldError('picInputName');
+                }}
                 placeholder="Contoh: Nama Lengkap, S.Kep., Ners."
-                className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs text-slate-900 focus:border-[#0065A4] focus:outline-none"
+                className={`mt-1.5 w-full rounded-xl border px-3.5 py-2 text-xs text-slate-900 focus:outline-none ${
+                  missingKeySet.has('picInputName')
+                    ? 'border-rose-400 bg-rose-50/40 focus:border-rose-500'
+                    : 'border-slate-200 bg-white focus:border-[#0065A4]'
+                }`}
               />
               <p className="mt-1 text-[10px] text-slate-500 leading-snug">
                 Masukkan nama lengkap penginput sesuai jabatan atau posisi yang bersangkutan, termasuk gelar jika ada.
@@ -1124,6 +1142,7 @@ export const DocumentInputTab: React.FC = () => {
             </label>
             <input
               id="spo-mig-tags"
+              data-field-key="tags"
               type="text"
               required
               value={tagsText}
@@ -1164,8 +1183,15 @@ export const DocumentInputTab: React.FC = () => {
             <p className="text-xs font-bold text-slate-800">
               Upload Berkas SPO Migrasi (Word .docx + PDF .pdf) <span className="text-rose-600">*</span>
             </p>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="rounded-2xl border border-dashed border-[#0065A4]/35 bg-[#F0F6FC]/70 p-4 space-y-2.5">
+            <div data-field-key="files" className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div
+                data-field-key="wordFileName"
+                className={`rounded-2xl border border-dashed p-4 space-y-2.5 ${
+                  missingKeySet.has('wordFileName')
+                    ? 'border-rose-400 bg-rose-50/50'
+                    : 'border-[#0065A4]/35 bg-[#F0F6FC]/70'
+                }`}
+              >
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2.5">
                     <FileSpreadsheet className="w-5 h-5 text-[#0065A4] shrink-0" />
@@ -1205,7 +1231,14 @@ export const DocumentInputTab: React.FC = () => {
                 )}
               </div>
 
-              <div className="rounded-2xl border border-dashed border-[#00A63E]/35 bg-emerald-50/40 p-4 space-y-2.5">
+              <div
+                data-field-key="pdfFileName"
+                className={`rounded-2xl border border-dashed p-4 space-y-2.5 ${
+                  missingKeySet.has('pdfFileName')
+                    ? 'border-rose-400 bg-rose-50/50'
+                    : 'border-[#00A63E]/35 bg-emerald-50/40'
+                }`}
+              >
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2.5">
                     <FileText className="w-5 h-5 text-[#00A63E] shrink-0" />
@@ -1265,20 +1298,30 @@ export const DocumentInputTab: React.FC = () => {
             </div>
           )}
 
-          {formError && (
-            <div
-              role="alert"
-              className="rounded-2xl border border-rose-300 bg-rose-50/95 px-4 py-3 text-xs text-rose-800 space-y-1.5"
-            >
-              <p className="font-bold text-rose-900">{formError}</p>
-              {missingFields.length > 0 && (
-                <ul className="list-disc pl-4 space-y-0.5 text-[11px] font-medium text-rose-700">
-                  {missingFields.map((f) => (
-                    <li key={f.key}>{f.label}</li>
-                  ))}
-                </ul>
-              )}
-            </div>
+          {missingFields.length > 0 ? (
+            <MissingFieldsJumpMenu
+              headline={formError || INCOMPLETE_REVIEW_ERROR_MESSAGE}
+              missingFields={missingFields}
+              stepLabels={{
+                identitas: 'Identitas & Metadata SPO',
+                berkas: 'Upload Berkas Word & PDF',
+              }}
+              onJumpToStep={(_stepId, firstField) => {
+                if (firstField?.key) focusDocumentFormField(firstField.key);
+              }}
+              onJumpToField={(field) => {
+                focusDocumentFormField(field.key);
+              }}
+            />
+          ) : (
+            formError && (
+              <div
+                role="alert"
+                className="rounded-2xl border border-rose-300 bg-rose-50/95 px-4 py-3 text-xs font-bold text-rose-900"
+              >
+                {formError}
+              </div>
+            )
           )}
 
           <div className="flex flex-wrap items-center justify-end gap-3 pt-2">
@@ -1411,6 +1454,7 @@ export const DocumentInputTab: React.FC = () => {
               </label>
               <input
                 id="nonspo-title"
+                data-field-key="title"
                 type="text"
                 value={title}
                 onChange={(e) => {
@@ -1516,11 +1560,19 @@ export const DocumentInputTab: React.FC = () => {
               </label>
               <input
                 id="nonspo-pic"
+                data-field-key="picInputName"
                 type="text"
                 value={picInputName}
-                onChange={(e) => setPicInputName(e.target.value)}
+                onChange={(e) => {
+                  setPicInputName(e.target.value);
+                  clearFieldError('picInputName');
+                }}
                 placeholder="Contoh: Nama Lengkap, S.Kep., Ners."
-                className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 focus:border-[#0065A4] focus:outline-none"
+                className={`mt-1.5 w-full rounded-xl border px-3 py-2 text-xs text-slate-900 focus:outline-none ${
+                  missingKeySet.has('picInputName')
+                    ? 'border-rose-400 bg-rose-50/40 focus:border-rose-500'
+                    : 'border-slate-200 bg-white focus:border-[#0065A4]'
+                }`}
               />
               <p className="mt-1 text-[10px] text-slate-500 leading-snug">
                 Masukkan nama lengkap penginput sesuai jabatan atau posisi yang bersangkutan, termasuk gelar jika ada.
@@ -1541,11 +1593,19 @@ export const DocumentInputTab: React.FC = () => {
               </label>
               <input
                 id="program-pic-name"
+                data-field-key="programPicName"
                 type="text"
                 value={programPicName}
-                onChange={(e) => setProgramPicName(e.target.value)}
+                onChange={(e) => {
+                  setProgramPicName(e.target.value);
+                  clearFieldError('programPicName');
+                }}
                 placeholder={`Contoh: Ns. Nama Ketua Program Unit ${effectiveUnit}, S.Kep.`}
-                className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm text-slate-900 focus:border-[#0065A4] focus:outline-none"
+                className={`w-full rounded-xl border px-3.5 py-2 text-sm text-slate-900 focus:outline-none ${
+                  missingKeySet.has('programPicName')
+                    ? 'border-rose-400 bg-rose-50/40 focus:border-rose-500'
+                    : 'border-slate-200 bg-white focus:border-[#0065A4]'
+                }`}
               />
               <p className="text-[11px] text-slate-600">
                 Dokumen <strong>{categoryLabel}</strong> memerlukan <strong>2 tanda tangan manual</strong>:{' '}
@@ -1562,6 +1622,7 @@ export const DocumentInputTab: React.FC = () => {
             </label>
             <input
               id="nonspo-tags"
+              data-field-key="tags"
               type="text"
               required
               value={tagsText}
@@ -1610,9 +1671,16 @@ export const DocumentInputTab: React.FC = () => {
               </span>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div data-field-key="files" className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {/* Column 1: Upload Word */}
-              <div className="rounded-2xl border border-dashed border-[#0065A4]/35 bg-[#F0F6FC]/70 p-4 space-y-3 flex flex-col justify-between">
+              <div
+                data-field-key="wordFileName"
+                className={`rounded-2xl border border-dashed p-4 space-y-3 flex flex-col justify-between ${
+                  missingKeySet.has('files') || missingKeySet.has('wordFileName')
+                    ? 'border-rose-400 bg-rose-50/50'
+                    : 'border-[#0065A4]/35 bg-[#F0F6FC]/70'
+                }`}
+              >
                 <div className="space-y-2.5">
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex items-center gap-2.5 min-w-0">
@@ -1683,7 +1751,14 @@ export const DocumentInputTab: React.FC = () => {
               </div>
 
               {/* Column 2: Upload PDF */}
-              <div className="rounded-2xl border border-dashed border-[#00A63E]/35 bg-emerald-50/45 p-4 space-y-3 flex flex-col justify-between">
+              <div
+                data-field-key="pdfFileName"
+                className={`rounded-2xl border border-dashed p-4 space-y-3 flex flex-col justify-between ${
+                  missingKeySet.has('files') || missingKeySet.has('pdfFileName')
+                    ? 'border-rose-400 bg-rose-50/50'
+                    : 'border-[#00A63E]/35 bg-emerald-50/45'
+                }`}
+              >
                 <div className="space-y-2.5">
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex items-center gap-2.5 min-w-0">
@@ -1770,20 +1845,31 @@ export const DocumentInputTab: React.FC = () => {
             </div>
           )}
 
-          {formError && (
-            <div
-              role="alert"
-              className="rounded-2xl border border-rose-300 bg-rose-50/95 px-4 py-3 text-xs text-rose-800 space-y-1.5"
-            >
-              <p className="font-bold text-rose-900">{formError}</p>
-              {missingFields.length > 0 && (
-                <ul className="list-disc pl-4 space-y-0.5 text-[11px] font-medium text-rose-700">
-                  {missingFields.map((f) => (
-                    <li key={f.key}>{f.label}</li>
-                  ))}
-                </ul>
-              )}
-            </div>
+          {missingFields.length > 0 ? (
+            <MissingFieldsJumpMenu
+              headline={formError || INCOMPLETE_REVIEW_ERROR_MESSAGE}
+              missingFields={missingFields}
+              stepLabels={{
+                identitas: `Identitas & Metadata ${categoryLabel}`,
+                persetujuan: 'Penandatangan Program',
+                berkas: 'Upload Berkas Word / PDF',
+              }}
+              onJumpToStep={(_stepId, firstField) => {
+                if (firstField?.key) focusDocumentFormField(firstField.key);
+              }}
+              onJumpToField={(field) => {
+                focusDocumentFormField(field.key);
+              }}
+            />
+          ) : (
+            formError && (
+              <div
+                role="alert"
+                className="rounded-2xl border border-rose-300 bg-rose-50/95 px-4 py-3 text-xs font-bold text-rose-900"
+              >
+                {formError}
+              </div>
+            )
           )}
 
           <div className="flex flex-wrap items-center justify-end gap-3 pt-2">
