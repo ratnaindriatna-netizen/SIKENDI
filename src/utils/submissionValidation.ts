@@ -4,7 +4,7 @@ import type {
   KebijakanDocumentData,
   SpoDocumentData,
   UserRole,
-} from '../types/qr';
+} from '../types/qr.ts';
 
 export const INCOMPLETE_REVIEW_ERROR_MESSAGE =
   'Dokumen belum dapat diajukan untuk review karena masih terdapat bagian wajib yang belum diisi. Silakan lengkapi seluruh field yang ditandai wajib.';

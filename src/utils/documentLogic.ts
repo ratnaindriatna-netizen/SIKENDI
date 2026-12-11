@@ -25,13 +25,13 @@ import type {
   UserRole,
   WorkflowEventNotification,
   WorkflowSubStatus,
-} from '../types/qr';
-import { HOSPITAL_UNITS } from '../types/qr';
+} from '../types/qr.ts';
+import { HOSPITAL_UNITS } from '../types/qr.ts';
 import {
   DEFAULT_MASTER_UNITS,
   getAllAvailableUnits,
   resolveUnitCode,
-} from '../data/masterData';
+} from '../data/masterData.ts';
 import {
   compareTimestampsDesc,
   diffInWibCalendarDays,
@@ -40,12 +40,12 @@ import {
   getWibParts,
   toSortableEpochMs,
   toWibDateKeyFromValue,
-} from './wibTime';
+} from './wibTime.ts';
 import {
   formatMissingFieldsSummary,
   resolveKebijakanApprovalDates,
   validateDocumentForReview,
-} from './submissionValidation';
+} from './submissionValidation.ts';
 
 export const CATEGORY_CODES: Record<DocumentCategory, string> = {
   Kebijakan: 'KEB',

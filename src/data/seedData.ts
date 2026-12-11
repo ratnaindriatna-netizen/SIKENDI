@@ -7,7 +7,7 @@ import type {
   QrTraining,
   UmandRecord,
   UserAccount,
-} from '../types/qr';
+} from '../types/qr.ts';
 
 function isoOffsetDays(daysFromNow: number, baseDate: Date = new Date()): string {
   const d = new Date(baseDate);

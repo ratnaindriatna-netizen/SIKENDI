@@ -1,4 +1,4 @@
-import type { HospitalDocument, UnitMasterEntry } from '../types/qr';
+import type { HospitalDocument, UnitMasterEntry } from '../types/qr.ts';
 
 export interface OfficialPokjaDefinition {
   code: string;

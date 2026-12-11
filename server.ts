@@ -67,7 +67,9 @@ async function findSofficeBinary(): Promise<string | null> {
   return null;
 }
 
-const isProduction = process.env.NODE_ENV === 'production';
+const isDevelopment = process.env.NODE_ENV === 'development';
+const hasBuiltDist = fs.existsSync(path.resolve(__dirname, 'dist', 'index.html'));
+const isProduction = process.env.NODE_ENV === 'production' || (!isDevelopment && hasBuiltDist);
 
 function resolvePort(): number {
   const portIdx = process.argv.indexOf('--port');
