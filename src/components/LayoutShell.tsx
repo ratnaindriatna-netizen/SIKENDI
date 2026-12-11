@@ -555,7 +555,7 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({ children }) => {
               }}
               aria-label={`Buka Panel Notifikasi (${leftUnreadCount} belum dibaca)`}
               aria-expanded={leftPanelOpen}
-              className="relative inline-flex items-center justify-center w-9 h-9 rounded-full border border-white/90 bg-white/75 text-slate-700 hover:text-[#0065A4] hover:bg-white hover:shadow-sm transition-all shrink-0"
+              className="relative inline-flex items-center justify-center w-9 h-9 rounded-full border border-[#DCE6F1] bg-[#FFFFFF] text-[#12263F] hover:text-[#0065A4] hover:bg-[#F4F8FD] shadow-xs transition-colors shrink-0"
             >
               <Bell className={`w-4 h-4 ${bellShaking ? 'animate-bell-ring text-[#0065A4]' : ''}`} />
               {leftUnreadCount > 0 && (

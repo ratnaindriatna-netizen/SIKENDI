@@ -10,34 +10,34 @@ export const ToastContainer: React.FC = () => {
   return (
     <div
       aria-live="polite"
-      className="fixed bottom-20 md:bottom-6 right-4 left-4 md:left-auto md:w-96 z-50 flex flex-col gap-2 pointer-events-none"
+      className="fixed bottom-20 md:bottom-6 right-3 left-3 sm:left-auto sm:right-5 sm:w-[380px] max-w-[calc(100vw-24px)] z-[75] flex flex-col gap-2 pointer-events-none"
     >
       {toasts.map((toast) => {
         const iconMap = {
-          success: <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />,
-          info: <Info className="w-4 h-4 text-sky-600 shrink-0 mt-0.5" />,
-          warning: <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />,
-          error: <XCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />,
+          success: <CheckCircle2 className="w-4 h-4 text-[#00A63E] shrink-0 mt-0.5" />,
+          info: <Info className="w-4 h-4 text-[#0065A4] shrink-0 mt-0.5" />,
+          warning: <AlertTriangle className="w-4 h-4 text-[#D97706] shrink-0 mt-0.5" />,
+          error: <XCircle className="w-4 h-4 text-[#DC2626] shrink-0 mt-0.5" />,
         };
 
         return (
           <div
             key={toast.id}
             role="status"
-            className="pointer-events-auto flex items-start gap-3 rounded-lg border border-slate-200 bg-white px-4 py-3 shadow-lg transition-all duration-200"
+            className="pointer-events-auto flex items-start gap-3 rounded-[16px] border border-[#DCE6F1] bg-[#FFFFFF] px-4 py-3 shadow-[0_8px_24px_rgba(15,40,80,0.15)] transition-all duration-200"
           >
             {iconMap[toast.type]}
             <div className="min-w-0 flex-1">
-              <p className="text-sm font-semibold text-slate-900">{toast.title}</p>
+              <p className="text-sm font-semibold text-[#12263F]">{toast.title}</p>
               {toast.description && (
-                <p className="mt-0.5 text-xs text-slate-600 leading-relaxed">{toast.description}</p>
+                <p className="mt-0.5 text-xs text-[#5B6B80] leading-relaxed">{toast.description}</p>
               )}
             </div>
             <button
               type="button"
               onClick={() => dismissToast(toast.id)}
               aria-label={`Tutup notifikasi ${toast.title}`}
-              className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition-colors"
+              className="rounded p-1 text-[#5B6B80] hover:bg-[#EEF4FA] hover:text-[#12263F] transition-colors"
             >
               <X className="w-4 h-4" />
             </button>

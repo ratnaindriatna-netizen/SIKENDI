@@ -975,6 +975,15 @@ async function tryServerSideWordToPdf(
       }),
     });
 
+    if (res.status === 404 || res.status === 405) {
+      return null;
+    }
+
+    const contentType = res.headers.get('content-type') ?? '';
+    if (!contentType.toLowerCase().includes('application/json')) {
+      return null;
+    }
+
     const data = (await res.json()) as {
       ok?: boolean;
       fallbackAllowed?: boolean;

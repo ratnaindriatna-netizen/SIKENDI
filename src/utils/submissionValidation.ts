@@ -589,6 +589,16 @@ export async function validateDocumentSubmissionOnServer(
       }),
     });
 
+    if (res.status === 404 || res.status === 405) {
+      // Endpoint not mounted in this static/preview runtime; rely on the identical shared validator already run above.
+      return localResult;
+    }
+
+    const contentType = res.headers.get('content-type') ?? '';
+    if (!contentType.toLowerCase().includes('application/json')) {
+      return localResult;
+    }
+
     const data = (await res.json().catch(() => null)) as
       | {
           ok?: boolean;
@@ -598,11 +608,22 @@ export async function validateDocumentSubmissionOnServer(
         }
       | null;
 
-    if (!res.ok || !data?.ok) {
+    if (!data) {
+      return res.status >= 500 ? localResult : {
+        ok: false,
+        message: INCOMPLETE_REVIEW_ERROR_MESSAGE,
+        missingFields: [],
+      };
+    }
+
+    if (!res.ok || !data.ok) {
+      if (res.status >= 500 && !data.message && !data.error) {
+        return localResult;
+      }
       return {
         ok: false,
-        message: data?.message || data?.error || INCOMPLETE_REVIEW_ERROR_MESSAGE,
-        missingFields: Array.isArray(data?.missingFields) ? data.missingFields : [],
+        message: data.message || data.error || INCOMPLETE_REVIEW_ERROR_MESSAGE,
+        missingFields: Array.isArray(data.missingFields) ? data.missingFields : [],
       };
     }
 

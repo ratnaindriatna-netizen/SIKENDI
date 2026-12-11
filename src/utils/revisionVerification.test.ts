@@ -1274,6 +1274,7 @@ test('Vercel API Routes & Code.gs Vault Integrity: all required serverless endpo
     'api/accounts/[id].ts',
     'api/accounts/[id]/reset-password.ts',
     'api/accounts/import-local.ts',
+    'api/documents/validate-submission.ts',
     'api/server-time.ts',
     'api/sync-config.ts',
     'api/gas-sync.ts',
@@ -1285,6 +1286,14 @@ test('Vercel API Routes & Code.gs Vault Integrity: all required serverless endpo
       `Missing required Vercel API route: ${relPath}`
     );
   }
+  assert.ok(
+    fs.existsSync(path.resolve(process.cwd(), 'public/favicon.ico')),
+    'public/favicon.ico must exist to prevent 404 console errors'
+  );
+  assert.ok(
+    fs.existsSync(path.resolve(process.cwd(), 'public/favicon.svg')),
+    'public/favicon.svg must exist'
+  );
 
   const codeGs = fs.readFileSync(path.resolve(process.cwd(), 'google-apps-script/Code.gs'), 'utf8');
   assert.ok(codeGs.includes("action === 'auth_load'"), 'Code.gs must handle auth_load');
@@ -1293,7 +1302,129 @@ test('Vercel API Routes & Code.gs Vault Integrity: all required serverless endpo
   assert.equal(codeGs.includes('scryptHash'), false, 'Code.gs sheet sync must never expose scryptHash column');
 });
 
+test('Vercel Validate-Submission & Sync-Config Handlers: accepts complete Kanit Kebijakan and rejects 404 false positives', async () => {
+  const { default: validateHandler } = await import('../../api/documents/validate-submission.ts');
+  const { default: syncConfigHandler } = await import('../../api/sync-config.ts');
 
+  // 1. GET /api/sync-config returns 200 OK
+  const syncResult: { status: number; body: Record<string, unknown> | null } = {
+    status: 0,
+    body: null,
+  };
+  await syncConfigHandler(
+    { method: 'GET', headers: {} },
+    {
+      status(code: number) {
+        syncResult.status = code;
+        return this;
+      },
+      json(payload: unknown) {
+        syncResult.body = payload as Record<string, unknown>;
+        return this;
+      },
+      setHeader() {
+        return this;
+      },
+    }
+  );
+  assert.equal(syncResult.status, 200);
+  assert.equal(syncResult.body?.ok, true);
 
+  // 2. POST /api/documents/validate-submission accepts a complete Kanit Kebijakan submission
+  const valResult: { status: number; body: Record<string, unknown> | null } = {
+    status: 0,
+    body: null,
+  };
+  await validateHandler(
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: {
+        isNewSubmission: true,
+        actor: {
+          id: 'usr-kanit-keperawatan',
+          role: 'kanit',
+          unit: 'Keperawatan',
+          managedUnits: [],
+          active: true,
+        },
+        document: {
+          category: 'Kebijakan',
+          title: 'Kebijakan Pengelolaan Alat Medis',
+          unit: 'Keperawatan',
+          docNumber: 'Menunggu Penomoran QR',
+          stage: 'draft',
+          picInputName: 'Desy Tiodorty Sitompul',
+          createdBy: 'Desy Tiodorty Sitompul',
+          documentDate: '2026-12-11',
+          effectiveDate: '2026-12-11',
+          wordFileName: 'Kebijakan_Pengelolaan_Alat_Medis.docx',
+          pdfFileName: 'Kebijakan_Pengelolaan_Alat_Medis.pdf',
+          tags: ['kebijakan', 'keperawatan'],
+          kebijakanData: {
+            title: 'Kebijakan Pengelolaan Alat Medis',
+            issueDate: '2026-12-11',
+            effectiveDate: '2026-12-11',
+            lastReviewDate: '2026-12-11',
+            replacesTitle: 'Nil',
+            replacesDate: 'Nil',
+            preparedBy: { name: 'Desy Tiodorty Sitompul', title: 'Kanit Nursing' },
+            reviewedBy: { name: 'Ns. Joan Pollatu', title: 'Kadiv Keperawatan' },
+            approvedBy: { name: 'dr. Direktur MHKN', title: 'Hospital Director' },
+            policyStatement: 'Pernyataan kebijakan resmi.',
+            purpose: 'Tujuan kebijakan.',
+            scope: 'Ruang lingkup kebijakan.',
+            definition: 'Definisi istilah.',
+            responsibility: 'Tanggung jawab unit.',
+            responsibilities: 'Tanggung jawab unit.',
+            procedure: '1. Ketentuan pelaksanaan.',
+            relatedUnits: 'Keperawatan',
+          },
+        },
+      },
+    },
+    {
+      status(code: number) {
+        valResult.status = code;
+        return this;
+      },
+      json(payload: unknown) {
+        valResult.body = payload as Record<string, unknown>;
+        return this;
+      },
+      setHeader() {
+        return this;
+      },
+    }
+  );
+  assert.equal(valResult.status, 200);
+  assert.equal(valResult.body?.ok, true);
 
+  // 3. POST /api/documents/validate-submission still blocks Direktur (read-only) with 403
+  let dirStatus = 0;
+  await validateHandler(
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: {
+        isNewSubmission: true,
+        actor: { id: 'usr-dir', role: 'direktur', unit: 'QR', active: true },
+        document: { category: 'Kebijakan', title: 'Test', unit: 'QR' },
+      },
+    },
+    {
+      status(code: number) {
+        dirStatus = code;
+        return this;
+      },
+      json() {
+        return this;
+      },
+      setHeader() {
+        return this;
+      },
+    }
+  );
+  assert.equal(dirStatus, 403);
+});
 

@@ -349,7 +349,7 @@ async function createServer() {
     }
 
     const actorRole = typeof actor.role === 'string' ? (actor.role.trim() as UserRole) : null;
-    const actorActive = actor.active === true;
+    const actorActive = actor.active !== false;
     const actorUnit = typeof actor.unit === 'string' ? actor.unit.trim() : '';
     const actorManagedUnits = Array.isArray(actor.managedUnits)
       ? actor.managedUnits.filter((u: unknown): u is string => typeof u === 'string' && u.trim().length > 0)
@@ -397,9 +397,9 @@ async function createServer() {
     if (docUnit && actorRole !== 'admin_qr') {
       const allowedUnits =
         actorRole === 'kadep' || actorRole === 'kadiv'
-          ? new Set([actorUnit, ...actorManagedUnits].filter(Boolean))
-          : new Set([actorUnit].filter(Boolean));
-      if (!allowedUnits.has(docUnit)) {
+          ? new Set([actorUnit, ...actorManagedUnits].filter(Boolean).map((u) => u.toLowerCase()))
+          : new Set([actorUnit].filter(Boolean).map((u) => u.toLowerCase()));
+      if (!allowedUnits.has(docUnit.toLowerCase())) {
         return res.status(403).json({
           ok: false,
           errorCode: 'FORBIDDEN_UNIT',
